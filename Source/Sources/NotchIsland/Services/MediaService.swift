@@ -1,0 +1,544 @@
+import AppKit
+
+/// Now-playing + transport.
+///
+/// PRIMARY BACKEND — system-wide via the vendored MediaRemote adapter
+/// (Vendor/mediaremote-adapter, MIT): the private MediaRemote framework is
+/// entitlement-gated since macOS 15.4, but the check gates the *calling
+/// process*, so the adapter runs inside Apple-signed `/usr/bin/perl` and
+/// streams now-playing JSON for ANY source — browsers, VLC, Music, Spotify.
+/// PRIVATE-API SURFACE: Apple may close this in any update; if the helper
+/// dies or its resources are missing we fall back automatically to the
+/// AppleScript backend (Music + Spotify only, Apple Events / Automation
+/// consent). Re-verify the adapter with:
+///   /usr/bin/perl Vendor/mediaremote-adapter/bin/mediaremote-adapter.pl \
+///     Vendor/mediaremote-adapter/build/MediaRemoteAdapter.framework get
+///
+/// LAZY PERMISSION: nothing runs until the media widget is enabled in
+/// Settings. The system backend needs no permission at all; only the
+/// AppleScript fallback triggers Automation prompts.
+@MainActor
+final class MediaService: ObservableObject {
+    struct NowPlaying {
+        var bundleID: String
+        var title: String
+        var artist: String
+        var isPlaying: Bool
+        var position: Double
+        var duration: Double
+        var artwork: NSImage?
+    }
+
+    /// AppleScript fallback players.
+    enum Player: String, CaseIterable {
+        case music = "Music"
+        case spotify = "Spotify"
+
+        var bundleID: String {
+            switch self {
+            case .music: "com.apple.Music"
+            case .spotify: "com.spotify.client"
+            }
+        }
+
+        static func from(bundleID: String) -> Player? {
+            allCases.first { $0.bundleID == bundleID }
+        }
+    }
+
+    @Published var nowPlaying: NowPlaying?
+    /// Fallback mode: every running player with a track (drives the dots).
+    /// System mode: just the one system-wide source.
+    @Published var available: [NowPlaying] = []
+    /// What the collapsed pill shows. In fallback mode: a single playing app
+    /// always wins; only when both play does the card selection decide.
+    @Published var pill: NowPlaying?
+
+    /// True while the cursor is over the media card (set by the view).
+    var swipeArmed = false
+
+    private var enabled = false
+    private var timer: Timer?
+
+    // MARK: System (MediaRemote adapter) state
+
+    private var streamProcess: Process?
+    private var streamBuffer = Data()
+    private var systemState: [String: Any] = [:]
+    private var systemArtwork: NSImage?
+    private var systemArtworkKey = ""
+    /// Latest track from each backend; merged into `available` (dedupe by
+    /// bundle id, system entry wins) so the dots / vertical swipe can cycle
+    /// browser ⇄ Music ⇄ Spotify.
+    private var systemInfo: NowPlaying?
+    private var scriptInfos: [NowPlaying] = []
+
+    // MARK: AppleScript state
+
+    private var selectedBundleID: String?
+    private var artworkCache: [String: NSImage] = [:]
+    private var artworkInflight: Set<String> = []
+
+    private var swipeAccumX: CGFloat = 0
+    private var swipeAccumY: CGFloat = 0
+    private var lastSwipeAt: TimeInterval = 0
+
+    private var systemActive: Bool { streamProcess != nil }
+
+    // MARK: Lifecycle
+
+    func setEnabled(_ on: Bool) {
+        on ? start() : stop()
+    }
+
+    func start() {
+        guard !enabled else { return }
+        enabled = true
+        _ = startSystemStream()  // best effort; browsers etc.
+        startPolling()           // Music/Spotify entries for the switcher
+    }
+
+    func stop() {
+        enabled = false
+        timer?.invalidate()
+        timer = nil
+        if let process = streamProcess {
+            streamProcess = nil
+            process.standardOutput = nil
+            process.terminate()
+        }
+        streamBuffer = Data()
+        systemState = [:]
+        systemInfo = nil
+        scriptInfos = []
+        selectedBundleID = nil
+        nowPlaying = nil
+        pill = nil
+        available = []
+        artworkCache = [:]
+        artworkInflight = []
+    }
+
+    // MARK: System backend
+
+    /// Locate the vendored adapter, in the app bundle (Scripts/run-app.sh
+    /// copies it into Resources) or in the repo when run bare.
+    private static func adapterPaths() -> (script: String, framework: String)? {
+        var bases: [URL] = []
+        if let resources = Bundle.main.resourceURL {
+            bases.append(resources)
+        }
+        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        bases.append(cwd.appendingPathComponent("Vendor/mediaremote-adapter"))
+        for base in bases {
+            for (script, framework) in [
+                ("mediaremote-adapter.pl", "MediaRemoteAdapter.framework"),
+                ("bin/mediaremote-adapter.pl", "build/MediaRemoteAdapter.framework"),
+            ] {
+                let scriptPath = base.appendingPathComponent(script).path
+                let frameworkPath = base.appendingPathComponent(framework).path
+                if FileManager.default.fileExists(atPath: scriptPath),
+                   FileManager.default.fileExists(atPath: frameworkPath) {
+                    return (scriptPath, frameworkPath)
+                }
+            }
+        }
+        return nil
+    }
+
+    private func startSystemStream() -> Bool {
+        guard let paths = Self.adapterPaths() else { return false }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        process.arguments = [paths.script, paths.framework, "stream", "--debounce=100"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = Pipe()
+
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.consumeStream(data) }
+            }
+        }
+        process.terminationHandler = { [weak self] _ in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.streamDied() }
+            }
+        }
+        do {
+            try process.run()
+        } catch {
+            return false
+        }
+        streamProcess = process
+        return true
+    }
+
+    /// Adapter helper died (or Apple closed the loophole) — the AppleScript
+    /// backend keeps running on its own.
+    private func streamDied() {
+        guard streamProcess != nil else { return }  // deliberate stop()
+        streamProcess = nil
+        systemInfo = nil
+        NSLog("MediaService: MediaRemote adapter stream died; AppleScript backend continues")
+        recompute()
+    }
+
+    private func consumeStream(_ data: Data) {
+        streamBuffer.append(data)
+        while let newline = streamBuffer.firstIndex(of: UInt8(ascii: "\n")) {
+            let line = streamBuffer[streamBuffer.startIndex..<newline]
+            streamBuffer.removeSubrange(streamBuffer.startIndex...newline)
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                  let payload = obj["payload"] as? [String: Any]
+            else { continue }
+            if obj["diff"] as? Bool == true {
+                for (key, value) in payload {
+                    if value is NSNull {
+                        systemState.removeValue(forKey: key)
+                    } else {
+                        systemState[key] = value
+                    }
+                }
+            } else {
+                systemState = payload.filter { !($0.value is NSNull) }
+            }
+        }
+        publishSystemState()
+    }
+
+    private static let isoParser = ISO8601DateFormatter()
+
+    private func publishSystemState() {
+        guard let title = systemState["title"] as? String, !title.isEmpty,
+              let bundle = systemState["bundleIdentifier"] as? String
+        else {
+            systemInfo = nil
+            recompute()
+            return
+        }
+        let playing = systemState["playing"] as? Bool ?? false
+        var position = systemState["elapsedTime"] as? Double ?? 0
+        if playing,
+           let stamp = systemState["timestamp"] as? String,
+           let date = Self.isoParser.date(from: stamp) {
+            position += Date().timeIntervalSince(date)
+        }
+        // Browser helpers report the tab process; the parent is the browser.
+        let ownerBundle = systemState["parentApplicationBundleIdentifier"] as? String ?? bundle
+        let artist = systemState["artist"] as? String ?? ""
+        let duration = systemState["duration"] as? Double ?? 0
+
+        // Decode artwork only when it changes (payloads can carry ~100s KB).
+        let artKey = "\(title)|\(artist)|\((systemState["artworkData"] as? String)?.count ?? 0)"
+        if artKey != systemArtworkKey {
+            systemArtworkKey = artKey
+            systemArtwork = (systemState["artworkData"] as? String)
+                .flatMap { Data(base64Encoded: $0) }
+                .flatMap { NSImage(data: $0) }
+        }
+
+        systemInfo = NowPlaying(
+            bundleID: ownerBundle,
+            title: title,
+            artist: artist,
+            isPlaying: playing,
+            position: min(position, duration > 0 ? duration : position),
+            duration: duration,
+            artwork: systemArtwork
+        )
+        recompute()
+    }
+
+    /// Merge both backends and apply selection. System entry wins a
+    /// bundle-id collision (richer, event-driven data).
+    private func recompute() {
+        var infos: [NowPlaying] = []
+        if let systemInfo { infos.append(systemInfo) }
+        infos += scriptInfos.filter { $0.bundleID != systemInfo?.bundleID }
+        available = infos
+
+        if let selected = selectedBundleID, !infos.contains(where: { $0.bundleID == selected }) {
+            selectedBundleID = nil
+        }
+        var best = selectedBundleID.flatMap { sel in infos.first { $0.bundleID == sel } }
+            ?? infos.first(where: \.isPlaying)
+            ?? infos.first
+        if var info = best, info.artwork == nil {
+            info.artwork = artwork(for: info)
+            best = info
+        }
+        nowPlaying = best
+        updatePill()
+    }
+
+    /// MediaRemote command ids: 2 toggle, 4 next, 5 previous.
+    private func sendAdapterCommand(_ id: Int) {
+        guard let paths = Self.adapterPaths() else { return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        process.arguments = [paths.script, paths.framework, "send", "\(id)"]
+        process.standardOutput = Pipe()
+        process.standardError = Pipe()
+        try? process.run()
+    }
+
+    // MARK: Shared API (views)
+
+    func openPlayer() {
+        guard let bundleID = nowPlaying?.bundleID,
+              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        else { return }
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    /// Route transport to the backend that owns the selected source: the
+    /// adapter only controls the SYSTEM now-playing app, so a selected
+    /// Music/Spotify that isn't the system source goes via AppleScript.
+    private var selectionIsSystemSource: Bool {
+        systemActive && nowPlaying?.bundleID == systemInfo?.bundleID
+    }
+
+    func playPause() {
+        selectionIsSystemSource ? sendAdapterCommand(2) : transport("playpause")
+        haptic()
+    }
+
+    func next() {
+        selectionIsSystemSource ? sendAdapterCommand(4) : transport("next track")
+        haptic()
+    }
+
+    func previous() {
+        selectionIsSystemSource ? sendAdapterCommand(5) : transport("previous track")
+        haptic()
+    }
+
+    /// Two-finger swipes over the media card: horizontal skips tracks,
+    /// vertical flips between players (fallback mode only — the system
+    /// backend has a single source).
+    func handleScroll(deltaX: CGFloat, deltaY: CGFloat) {
+        guard swipeArmed, nowPlaying != nil else { return }
+        let now = Date.timeIntervalSinceReferenceDate
+        if now - lastSwipeAt < 0.6 {
+            swipeAccumX = 0
+            swipeAccumY = 0
+            return
+        }
+        swipeAccumX += deltaX
+        swipeAccumY += deltaY
+        if abs(swipeAccumX) >= 40, abs(swipeAccumX) > abs(swipeAccumY) {
+            swipeAccumX < 0 ? next() : previous()
+            resetSwipe(at: now)
+        } else if abs(swipeAccumY) >= 40 {
+            cyclePlayer()
+            resetSwipe(at: now)
+        }
+    }
+
+    private func resetSwipe(at time: TimeInterval) {
+        swipeAccumX = 0
+        swipeAccumY = 0
+        lastSwipeAt = time
+    }
+
+    func cyclePlayer() {
+        guard available.count > 1, let current = nowPlaying?.bundleID,
+              let index = available.firstIndex(where: { $0.bundleID == current })
+        else { return }
+        select(bundleID: available[(index + 1) % available.count].bundleID)
+    }
+
+    func select(bundleID: String) {
+        guard available.contains(where: { $0.bundleID == bundleID }) else { return }
+        selectedBundleID = bundleID
+        recompute()
+        haptic()
+    }
+
+    // MARK: AppleScript fallback backend
+
+    private func startPolling() {
+        guard timer == nil else { return }
+        poll()
+        timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { _ in
+            MainActor.assumeIsolated { [weak self] in self?.poll() }
+        }
+    }
+
+    private func poll() {
+        var infos: [NowPlaying] = []
+        for player in Player.allCases where isRunning(player) {
+            if let info = query(player) { infos.append(info) }
+        }
+        scriptInfos = infos
+        if systemActive {
+            publishSystemState()  // refresh position estimate + recompute
+        } else {
+            recompute()
+        }
+    }
+
+    private func updatePill() {
+        let playing = available.filter(\.isPlaying)
+        guard !playing.isEmpty else {
+            pill = nil
+            return
+        }
+        var track = (nowPlaying?.isPlaying == true) ? nowPlaying! : playing[0]
+        // Hide the pill only while the MEDIA SOURCE itself is fullscreen
+        // (watching a video); other apps' fullscreen (editor, etc.) keeps it.
+        guard !Self.appIsFullscreen(bundleID: track.bundleID) else {
+            pill = nil
+            return
+        }
+        if track.artwork == nil {
+            track.artwork = artwork(for: track)
+        }
+        pill = track
+    }
+
+    /// True when a window OF THE GIVEN APP covers the main screen (i.e. the
+    /// media source is showing fullscreen video). Window bounds via
+    /// CGWindowList need no permission — only titles/content are gated
+    /// behind Screen Recording.
+    /// ponytail: main-display only; per-screen logic if multi-monitor matters.
+    private static func appIsFullscreen(bundleID: String) -> Bool {
+        guard let screen = NSScreen.main else { return false }
+        let sf = screen.frame
+        let pids = Set(
+            NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .map(\.processIdentifier))
+        guard !pids.isEmpty,
+              let list = CGWindowListCopyWindowInfo(
+                  [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
+              ) as? [[String: Any]]
+        else { return false }
+        for window in list {
+            guard let layer = window[kCGWindowLayer as String] as? Int, layer == 0,
+                  let pid = window[kCGWindowOwnerPID as String] as? Int32, pids.contains(pid),
+                  let boundsDict = window[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict)
+            else { continue }
+            // Fullscreen content may letterbox below the notch, so allow the
+            // safe-area strip to be uncovered.
+            if bounds.width >= sf.width - 2,
+               bounds.height >= sf.height - screen.safeAreaInsets.top - 2 {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func isRunning(_ player: Player) -> Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: player.bundleID).isEmpty
+    }
+
+    private func query(_ player: Player) -> NowPlaying? {
+        // Spotify reports duration in ms, Music in seconds.
+        let durationExpr = player == .spotify
+            ? "(((duration of current track) / 1000) as text)"
+            : "((duration of current track) as text)"
+        let script = """
+            tell application "\(player.rawValue)"
+                if player state is stopped then return ""
+                return (name of current track) & "|~|" & (artist of current track) \
+            & "|~|" & (player position as text) & "|~|" & \(durationExpr) \
+            & "|~|" & ((player state is playing) as text)
+            end tell
+            """
+        guard let raw = runScript(script), !raw.isEmpty else { return nil }
+        let parts = raw.components(separatedBy: "|~|")
+        guard parts.count == 5 else { return nil }
+        return NowPlaying(
+            bundleID: player.bundleID,
+            title: parts[0],
+            artist: parts[1],
+            isPlaying: parts[4] == "true",
+            position: Self.number(parts[2]),
+            duration: Self.number(parts[3]),
+            artwork: nil
+        )
+    }
+
+    private func cacheKey(_ info: NowPlaying) -> String {
+        "\(info.bundleID)|\(info.title)|\(info.artist)"
+    }
+
+    /// Per-track artwork cache for the fallback backend. Music hands over
+    /// bytes via Apple Events; Spotify only exposes an HTTPS URL to its CDN,
+    /// so that one is downloaded (user-sanctioned network exception).
+    private func artwork(for info: NowPlaying) -> NSImage? {
+        let key = cacheKey(info)
+        if let cached = artworkCache[key] { return cached }
+        if artworkCache.count > 20 { artworkCache = [:] }  // ponytail: crude cap
+        switch Player.from(bundleID: info.bundleID) {
+        case .music:
+            var error: NSDictionary?
+            let script = NSAppleScript(
+                source: "tell application \"Music\" to get data of artwork 1 of current track")
+            if let desc = script?.executeAndReturnError(&error), error == nil,
+               let image = NSImage(data: desc.data) {
+                artworkCache[key] = image
+                return image
+            }
+        case .spotify:
+            guard !artworkInflight.contains(key),
+                  let urlString = runScript("tell application \"Spotify\" to artwork url of current track"),
+                  let url = URL(string: urlString)
+            else { break }
+            artworkInflight.insert(key)
+            Task { [weak self] in
+                let image = (try? await URLSession.shared.data(from: url))
+                    .flatMap { NSImage(data: $0.0) }
+                guard let self else { return }
+                self.artworkInflight.remove(key)
+                guard let image else { return }
+                self.artworkCache[key] = image
+                if var np = self.nowPlaying, self.cacheKey(np) == key {
+                    np.artwork = image
+                    self.nowPlaying = np
+                }
+                if var track = self.pill, self.cacheKey(track) == key {
+                    track.artwork = image
+                    self.pill = track
+                }
+            }
+        case nil:
+            break
+        }
+        return nil
+    }
+
+    private func transport(_ command: String) {
+        guard let bundleID = nowPlaying?.bundleID,
+              let player = Player.from(bundleID: bundleID) else { return }
+        runScript("tell application \"\(player.rawValue)\" to \(command)")
+        poll()
+    }
+
+    @discardableResult
+    private func runScript(_ source: String) -> String? {
+        var error: NSDictionary?
+        let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
+        if let error {
+            // -1743 = Automation consent denied for the responsible process.
+            NSLog("MediaService AppleScript error: %@", error)
+            return nil
+        }
+        return result?.stringValue
+    }
+
+    /// AppleScript renders numbers with the user's locale decimal separator.
+    private static func number(_ s: String) -> Double {
+        Double(s.replacingOccurrences(of: ",", with: ".")) ?? 0
+    }
+
+    private func haptic() {
+        // .now, not .default — deferred haptics get silently dropped when
+        // triggered from inside an active scroll gesture.
+        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+    }
+}

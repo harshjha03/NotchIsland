@@ -1,0 +1,6 @@
+.DS_Store
+Source/.build/
+Source/Vendor/mediaremote-adapter/build/
+*.dmg
+.vscode/
+.claude/

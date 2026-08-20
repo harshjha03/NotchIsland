@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Embedded into the binary via -sectcreate (see Package.swift) so the
+	     bare SwiftPM executable has an identity for TCC prompts. -->
+	<key>CFBundleIdentifier</key>
+	<string>com.harshjha.NotchIsland</string>
+	<key>CFBundleName</key>
+	<string>NotchIsland</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+
+	<!-- Phase 3: Apple Events to Music/Spotify for now-playing + transport.
+	     Triggers the per-app Automation prompt the first time the media
+	     widget is enabled while that player is running. -->
+	<key>NSAppleEventsUsageDescription</key>
+	<string>NotchIsland shows and controls what’s playing in Music and Spotify.</string>
+
+	<!-- Phase 4: camera mirror. Prompt fires on first click of the Mirror
+	     circle, never at launch. -->
+	<key>NSCameraUsageDescription</key>
+	<string>NotchIsland shows a mirror preview from your camera when you click Mirror.</string>
+
+	<!-- Weather chip. Prompt fires when the Weather widget is first enabled
+	     in Settings. Location is used only to query open-meteo.com — the
+	     app's single permitted network call. -->
+	<key>NSLocationUsageDescription</key>
+	<string>NotchIsland uses your location to show local weather in the island.</string>
+</dict>
+</plist>
