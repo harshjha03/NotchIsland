@@ -394,7 +394,26 @@ final class MediaService: ObservableObject {
         }
     }
 
+    /// The island's expanded state (wired by the view model).
+    var isIslandExpanded: (() -> Bool)?
+
+    /// Immediate refresh when the island opens (the collapsed pause below
+    /// means script data may be stale at that moment).
+    func pollNow() {
+        guard enabled else { return }
+        poll()
+    }
+
     private func poll() {
+        // AppleScript queries are the dominant idle cost, and while the
+        // island is COLLAPSED their only consumer (the player switcher) is
+        // invisible — the pill runs off the adapter stream. Pause them,
+        // but ONLY while the adapter is alive: in fallback mode AppleScript
+        // is the sole source and must keep the pill live.
+        if systemActive, isIslandExpanded?() == false {
+            publishSystemState()  // cheap position/pill refresh, no scripts
+            return
+        }
         var infos: [NowPlaying] = []
         for player in Player.allCases where isRunning(player) {
             if let info = query(player) { infos.append(info) }

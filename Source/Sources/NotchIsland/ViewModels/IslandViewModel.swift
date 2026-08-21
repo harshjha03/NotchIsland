@@ -4,7 +4,10 @@ import SwiftUI
 @MainActor
 final class IslandViewModel: ObservableObject {
     @Published var isExpanded = false {
-        didSet { pip.setPaused(!isExpanded) }
+        didSet {
+            pip.setPaused(!isExpanded)
+            if isExpanded { media.pollNow() }  // script data may be stale
+        }
     }
     /// Pinned: the island stays open when the cursor leaves.
     @Published var isPinned = false
@@ -26,6 +29,7 @@ final class IslandViewModel: ObservableObject {
         calls.ownCameraActive = { [weak self] in self?.camera.isRunning ?? false }
         // Lets a mirror started while collapsed pause itself immediately.
         pip.isIslandExpanded = { [weak self] in self?.isExpanded ?? false }
+        media.isIslandExpanded = { [weak self] in self?.isExpanded ?? false }
         // Video call detected → mirror the call window automatically (only
         // when Screen Recording is already granted; never prompts by itself).
         calls.onVideoCall = { [weak self] bundleID in
