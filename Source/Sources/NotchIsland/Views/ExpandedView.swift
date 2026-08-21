@@ -451,8 +451,8 @@ private struct ClipsWidget: View {
                                 Text(text)
                                     .font(.system(size: 10))
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                            case .image(let image):
-                                Image(nsImage: image)
+                            case .image(let thumbnail, _, _):
+                                Image(nsImage: thumbnail)
                                     .resizable()
                                     .scaledToFit()
                                     .frame(maxHeight: 80)

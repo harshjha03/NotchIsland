@@ -14,4 +14,5 @@ final class IslandViewModel: ObservableObject {
     let volumeHUD = VolumeHUDService()
     let clipboard = ClipboardService()
     let weather = WeatherService()
+    let updates = UpdateService()
 }

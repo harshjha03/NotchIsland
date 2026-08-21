@@ -98,6 +98,9 @@ struct SettingsView: View {
                         .foregroundStyle(.red)
                 }
             }
+            Section("Updates") {
+                UpdatesRow()
+            }
             Section {
                 Button("Quit NotchIsland", role: .destructive) {
                     NSApp.terminate(nil)
@@ -105,6 +108,37 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 340, height: 560)
+        .frame(width: 340, height: 620)
+    }
+}
+
+private struct UpdatesRow: View {
+    @ObservedObject private var updates: UpdateService
+
+    init() {
+        updates = (NSApp.delegate as? AppDelegate)?.viewModel.updates ?? UpdateService()
+    }
+
+    var body: some View {
+        HStack {
+            if let update = updates.update {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Version \(update.version) available")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("You have \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Download") { NSWorkspace.shared.open(update.url) }
+                    .buttonStyle(.borderedProminent)
+            } else {
+                Text(updates.checking ? "Checking…" : "You're up to date")
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Check") { updates.check() }
+                    .disabled(updates.checking)
+            }
+        }
     }
 }

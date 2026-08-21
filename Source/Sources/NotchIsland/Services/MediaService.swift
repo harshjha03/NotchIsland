@@ -59,6 +59,9 @@ final class MediaService: ObservableObject {
 
     private var enabled = false
     private var timer: Timer?
+    /// Grace timer that clears now-playing only after it's been empty a
+    /// while, so track-change gaps don't flash the fallback card.
+    private var clearTimer: Timer?
 
     // MARK: System (MediaRemote adapter) state
 
@@ -102,6 +105,8 @@ final class MediaService: ObservableObject {
         enabled = false
         timer?.invalidate()
         timer = nil
+        clearTimer?.invalidate()
+        clearTimer = nil
         if let process = streamProcess {
             streamProcess = nil
             process.standardOutput = nil
@@ -237,7 +242,8 @@ final class MediaService: ObservableObject {
             systemArtworkKey = artKey
             systemArtwork = (systemState["artworkData"] as? String)
                 .flatMap { Data(base64Encoded: $0) }
-                .flatMap { NSImage(data: $0) }
+                .flatMap { NSImage(data: $0) }?
+                .downscaled(maxDimension: 320)
         }
 
         systemInfo = NowPlaying(
@@ -258,6 +264,26 @@ final class MediaService: ObservableObject {
         var infos: [NowPlaying] = []
         if let systemInfo { infos.append(systemInfo) }
         infos += scriptInfos.filter { $0.bundleID != systemInfo?.bundleID }
+
+        // Track-change gap: skipping makes a player report no track for a
+        // fraction of a second. Don't wipe the card (it would flash the
+        // battery/stats fallback) — hold the last state briefly, and only
+        // clear if it's genuinely gone after a grace window.
+        if infos.isEmpty {
+            if nowPlaying != nil, clearTimer == nil {
+                clearTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: false) { _ in
+                    MainActor.assumeIsolated { [weak self] in
+                        self?.clearTimer = nil
+                        self?.nowPlaying = nil
+                        self?.available = []
+                        self?.pill = nil
+                    }
+                }
+            }
+            return
+        }
+        clearTimer?.invalidate()
+        clearTimer = nil
         available = infos
 
         if let selected = selectedBundleID, !infos.contains(where: { $0.bundleID == selected }) {
@@ -473,14 +499,14 @@ final class MediaService: ObservableObject {
     private func artwork(for info: NowPlaying) -> NSImage? {
         let key = cacheKey(info)
         if let cached = artworkCache[key] { return cached }
-        if artworkCache.count > 20 { artworkCache = [:] }  // ponytail: crude cap
+        if artworkCache.count > 8 { artworkCache = [:] }  // ponytail: crude cap
         switch Player.from(bundleID: info.bundleID) {
         case .music:
             var error: NSDictionary?
             let script = NSAppleScript(
                 source: "tell application \"Music\" to get data of artwork 1 of current track")
             if let desc = script?.executeAndReturnError(&error), error == nil,
-               let image = NSImage(data: desc.data) {
+               let image = NSImage(data: desc.data)?.downscaled(maxDimension: 320) {
                 artworkCache[key] = image
                 return image
             }
@@ -495,7 +521,7 @@ final class MediaService: ObservableObject {
                     .flatMap { NSImage(data: $0.0) }
                 guard let self else { return }
                 self.artworkInflight.remove(key)
-                guard let image else { return }
+                guard let image = image?.downscaled(maxDimension: 320) else { return }
                 self.artworkCache[key] = image
                 if var np = self.nowPlaying, self.cacheKey(np) == key {
                     np.artwork = image
@@ -516,7 +542,17 @@ final class MediaService: ObservableObject {
         guard let bundleID = nowPlaying?.bundleID,
               let player = Player.from(bundleID: bundleID) else { return }
         runScript("tell application \"\(player.rawValue)\" to \(command)")
-        poll()
+        // Don't poll immediately — that reads the mid-skip gap (empty track)
+        // and makes the card stutter. Refresh after the player has resolved
+        // the next track; the grace timer holds the old state until then.
+        for delay in [0.35, 0.9] {
+            Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { _ in
+                MainActor.assumeIsolated { [weak self] in
+                    guard let self, self.enabled, !self.systemActive else { return }
+                    self.poll()
+                }
+            }
+        }
     }
 
     @discardableResult

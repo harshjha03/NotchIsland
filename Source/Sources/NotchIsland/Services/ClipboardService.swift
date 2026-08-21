@@ -11,7 +11,10 @@ final class ClipboardService: ObservableObject {
     struct Clip: Identifiable {
         enum Content {
             case text(String)
-            case image(NSImage)
+            /// Original compressed bytes for paste-back (KBs–MBs) plus a
+            /// small thumbnail for display — never the decoded full-size
+            /// bitmap, which for a Retina screenshot is tens of MB.
+            case image(thumbnail: NSImage, data: Data, type: NSPasteboard.PasteboardType)
         }
 
         let id = UUID()
@@ -26,8 +29,6 @@ final class ClipboardService: ObservableObject {
         NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"),
         NSPasteboard.PasteboardType("org.nspasteboard.TransientType"),
     ]
-    // ponytail: images are held full-size in memory; the 15-item cap is the
-    // memory ceiling — downscale thumbnails if it ever matters.
     private static let maxClips = 15
 
     private var timer: Timer?
@@ -53,8 +54,8 @@ final class ClipboardService: ObservableObject {
         switch clip.content {
         case .text(let text):
             pb.setString(text, forType: .string)
-        case .image(let image):
-            pb.writeObjects([image])
+        case .image(_, let data, let type):
+            pb.setData(data, forType: type)
         }
     }
 
@@ -68,10 +69,15 @@ final class ClipboardService: ObservableObject {
         if let text = pb.string(forType: .string),
            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             insert(Clip(content: .text(text), key: text.hashValue))
-        } else if !types.contains(.fileURL),  // Finder file copies aren't "images"
-                  let data = pb.data(forType: .tiff) ?? pb.data(forType: .png),
-                  let image = NSImage(data: data) {
-            insert(Clip(content: .image(image), key: data.hashValue))
+        } else if !types.contains(.fileURL) {  // Finder file copies aren't "images"
+            // Prefer png (compact) over tiff (screenshots offer both).
+            let type: NSPasteboard.PasteboardType = types.contains(.png) ? .png : .tiff
+            guard let data = pb.data(forType: type),
+                  let image = NSImage(data: data) else { return }
+            insert(Clip(
+                content: .image(thumbnail: image.downscaled(maxDimension: 200), data: data, type: type),
+                key: data.hashValue
+            ))
         }
     }
 
@@ -82,5 +88,21 @@ final class ClipboardService: ObservableObject {
         if clips.count > Self.maxClips {
             clips.removeLast(clips.count - Self.maxClips)
         }
+    }
+}
+
+extension NSImage {
+    /// Memory-bounded copy: the UI never renders these large, so decoded
+    /// full-size bitmaps are pure waste.
+    func downscaled(maxDimension: CGFloat) -> NSImage {
+        let longest = max(size.width, size.height)
+        guard longest > maxDimension, longest > 0 else { return self }
+        let scale = maxDimension / longest
+        let newSize = NSSize(width: size.width * scale, height: size.height * scale)
+        let scaled = NSImage(size: newSize)
+        scaled.lockFocus()
+        draw(in: NSRect(origin: .zero, size: newSize), from: .zero, operation: .copy, fraction: 1)
+        scaled.unlockFocus()
+        return scaled
     }
 }
