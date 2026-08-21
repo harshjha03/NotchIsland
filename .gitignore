@@ -4,3 +4,5 @@ Source/Vendor/mediaremote-adapter/build/
 *.dmg
 .vscode/
 .claude/
+ni*.pem
+ni*.p12

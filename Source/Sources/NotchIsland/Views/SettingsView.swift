@@ -2,12 +2,18 @@ import ServiceManagement
 import SwiftUI
 
 struct SettingsView: View {
+    /// Explicit dependency — the old (NSApp.delegate as? AppDelegate)
+    /// reach-through failed silently if the cast ever broke.
+    let viewModel: IslandViewModel
+
     @AppStorage(WidgetKey.media) private var media = false
     @AppStorage(WidgetKey.battery) private var battery = true
     @AppStorage(WidgetKey.stats) private var stats = true
     @AppStorage(WidgetKey.tray) private var tray = true
     @AppStorage(WidgetKey.mirror) private var mirror = true
     @AppStorage(WidgetKey.devices) private var devices = true
+    @AppStorage(WidgetKey.pip) private var pip = true
+    @AppStorage(WidgetKey.calls) private var calls = true
     @AppStorage(WidgetKey.volumeHUD) private var volumeHUD = true
     @AppStorage(WidgetKey.clipboard) private var clipboard = false
     @AppStorage(WidgetKey.weather) private var weather = false
@@ -22,7 +28,7 @@ struct SettingsView: View {
             Section("Widgets") {
                 Toggle("Media (Music / Spotify)", isOn: $media)
                     .onChange(of: media) { _, enable in
-                        (NSApp.delegate as? AppDelegate)?.viewModel.media.setEnabled(enable)
+                        viewModel.media.setEnabled(enable)
                     }
                 if media {
                     Text("First use asks permission to control Music/Spotify.")
@@ -34,9 +40,35 @@ struct SettingsView: View {
                 Toggle("File tray + AirDrop", isOn: $tray)
                 Toggle("Camera mirror", isOn: $mirror)
                 Toggle("Devices (audio outputs + Bluetooth)", isOn: $devices)
+                Toggle("Picture in picture", isOn: $pip)
+                    .onChange(of: pip) { _, enable in
+                        if enable {
+                            viewModel.pip.startAutoGrab()
+                        } else {
+                            viewModel.pip.stopAutoGrab()
+                            viewModel.pip.stop()
+                            // The unpin control lives in the PiP tab — never
+                            // strand a pinned island with the tab hidden.
+                            viewModel.isPinned = false
+                        }
+                    }
+                if pip {
+                    Text("Mirror any window into the island (needs Screen Recording). Browser PiP windows are grabbed automatically. Pin (📌) keeps it open.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Toggle("Call detection", isOn: $calls)
+                    .onChange(of: calls) { _, enable in
+                        viewModel.calls.setEnabled(enable)
+                    }
+                if calls {
+                    Text("Shows a call pill when a known app uses the camera/mic; video calls mirror into the island automatically.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Toggle("Weather", isOn: $weather)
                     .onChange(of: weather) { _, enable in
-                        (NSApp.delegate as? AppDelegate)?.viewModel.weather.setEnabled(enable)
+                        viewModel.weather.setEnabled(enable)
                     }
                 if weather {
                     Text("Asks for location; fetches from open-meteo.com — the app's only network call.")
@@ -45,7 +77,7 @@ struct SettingsView: View {
                 }
                 Toggle("Volume HUD at the notch", isOn: $volumeHUD)
                     .onChange(of: volumeHUD) { _, enable in
-                        (NSApp.delegate as? AppDelegate)?.viewModel.volumeHUD.setEnabled(enable)
+                        viewModel.volumeHUD.setEnabled(enable)
                     }
             }
             Section("Appearance") {
@@ -66,7 +98,7 @@ struct SettingsView: View {
             Section("Gray zone — fragile, off by default") {
                 Toggle("Clipboard history", isOn: $clipboard)
                     .onChange(of: clipboard) { _, enable in
-                        (NSApp.delegate as? AppDelegate)?.viewModel.clipboard.setEnabled(enable)
+                        viewModel.clipboard.setEnabled(enable)
                     }
                 if clipboard {
                     Text("In-memory only. Password-manager items (concealed/transient) are never captured.")
@@ -99,7 +131,7 @@ struct SettingsView: View {
                 }
             }
             Section("Updates") {
-                UpdatesRow()
+                UpdatesRow(updates: viewModel.updates)
             }
             Section {
                 Button("Quit NotchIsland", role: .destructive) {
@@ -113,11 +145,7 @@ struct SettingsView: View {
 }
 
 private struct UpdatesRow: View {
-    @ObservedObject private var updates: UpdateService
-
-    init() {
-        updates = (NSApp.delegate as? AppDelegate)?.viewModel.updates ?? UpdateService()
-    }
+    @ObservedObject var updates: UpdateService
 
     var body: some View {
         HStack {

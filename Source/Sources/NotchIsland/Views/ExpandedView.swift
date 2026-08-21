@@ -13,6 +13,8 @@ enum WidgetKey {
     static let volumeHUD = "widget.volumeHUD"
     static let clipboard = "widget.clipboard"
     static let weather = "widget.weather"
+    static let pip = "widget.pip"
+    static let calls = "widget.calls"
     // Appearance
     static let dwell = "appearance.dwell"
     static let fahrenheit = "appearance.fahrenheit"
@@ -31,8 +33,9 @@ struct ExpandedView: View {
     @AppStorage(WidgetKey.devices) private var showDevices = true
     @AppStorage(WidgetKey.clipboard) private var showClipboard = false
     @AppStorage(WidgetKey.weather) private var showWeather = false
+    @AppStorage(WidgetKey.pip) private var showPiP = true
 
-    private enum Tab { case island, tray, clips }
+    private enum Tab { case island, tray, clips, pip }
     @State private var tab: Tab = .island
     @State private var dropTargeted = false
 
@@ -51,8 +54,12 @@ struct ExpandedView: View {
                 .frame(maxWidth: .infinity)
                 // The physical notch sits here.
                 Color.clear.frame(width: notchWidth)
-                // Right wing: weather hugs the notch, gear hugs the edge.
+                // Right wing: the PiP/call tab pill hugs the notch (left-
+                // aligned), weather next, gear at the edge.
                 HStack(spacing: 6) {
+                    if showPiP {
+                        TabPill(title: "PiP", systemImage: "video.fill", selected: tab == .pip) { tab = .pip }
+                    }
                     if showWeather {
                         WeatherChip(weather: viewModel.weather)
                     }
@@ -103,6 +110,10 @@ struct ExpandedView: View {
                     Card {
                         ClipsWidget(clipboard: viewModel.clipboard)
                     }
+                case .pip:
+                    Card {
+                        PiPTabWidget(viewModel: viewModel)
+                    }
                 }
             }
             .padding(.horizontal, 12)
@@ -126,9 +137,169 @@ struct ExpandedView: View {
         .onChange(of: dropTargeted) { _, targeted in
             if targeted { tab = .tray }
         }
+        // Disabling a feature must retire its tab too, or its content keeps
+        // rendering (and polling) with no pill to represent it.
+        .onChange(of: showPiP) { _, on in
+            if !on, tab == .pip { tab = .island }
+        }
+        .onChange(of: showClipboard) { _, on in
+            if !on, tab == .clips { tab = .island }
+        }
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
     }
+}
+
+/// The PiP tab: mirrored window plus all its controls (pick, stop, pin).
+private struct PiPTabWidget: View {
+    // Observed: pin state lives on the view model (a plain `var` here left
+    // the Pin button label frozen).
+    @ObservedObject var viewModel: IslandViewModel
+    @ObservedObject private var pip: PiPService
+    @ObservedObject private var calls: CallDetectionService
+
+    init(viewModel: IslandViewModel) {
+        self.viewModel = viewModel
+        self.pip = viewModel.pip
+        self.calls = viewModel.calls
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if !pip.isActive, let call = calls.activeCall {
+                // Active call, nothing mirrored yet (audio calls never
+                // auto-mirror — there's no video to show).
+                VStack(spacing: 5) {
+                    AppIconImage(bundleID: call.bundleID, fallbackSymbol: "phone.fill")
+                        .frame(width: 34, height: 34)
+                    HStack(spacing: 4) {
+                        Image(systemName: call.hasVideo ? "video.fill" : "mic.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.green)
+                        Text("\(call.appName) call")
+                            .font(.system(size: 11, weight: .semibold))
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            Text(TimeFormat.mmss(context.date.timeIntervalSince(call.started)))
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Button("Mirror call window") { pip.mirrorApp(bundleID: call.bundleID, userInitiated: true) }
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .frame(maxWidth: .infinity)
+            } else if pip.isActive {
+                PiPLayerView(layer: pip.layer)
+                    .aspectRatio(pip.aspect, contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            } else if pip.accessDenied {
+                VStack(spacing: 6) {
+                    Image(systemName: "lock.shield").font(.system(size: 18))
+                    Text("Mirroring windows needs Screen Recording access.")
+                        .font(.system(size: 10))
+                        .multilineTextAlignment(.center)
+                    Button("Open Screen Recording settings") {
+                        NSWorkspace.shared.open(URL(
+                            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+                    }
+                    .font(.system(size: 10, weight: .semibold))
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+            } else {
+                VStack(spacing: 4) {
+                    Image(systemName: "pip.enter").font(.system(size: 20))
+                    Text("Mirror any window here —\nvideo calls, players, anything.")
+                        .font(.system(size: 10))
+                        .multilineTextAlignment(.center)
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+            }
+            VStack(spacing: 6) {
+                Menu {
+                    if pip.choices.isEmpty {
+                        Text(pip.accessDenied ? "No access" : "No call or video window")
+                    }
+                    ForEach(pip.choices) { choice in
+                        Button(choice.label) { pip.select(choice.id) }
+                    }
+                } label: {
+                    controlLabel(
+                        icon: pip.isActive ? "arrow.triangle.2.circlepath" : "macwindow.badge.plus",
+                        label: pip.isActive ? "Change" : "Pick",
+                        tint: .white
+                    )
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                ControlButton(
+                    icon: viewModel.isPinned ? "pin.fill" : "pin",
+                    label: viewModel.isPinned ? "Pinned" : "Pin",
+                    tint: viewModel.isPinned ? .yellow : .white
+                ) { viewModel.isPinned.toggle() }
+                if pip.isActive {
+                    ControlButton(icon: "xmark", label: "Stop", tint: .red) { pip.stop(userInitiated: true) }
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(width: 62)
+        }
+        // Keep the switcher list fresh while the tab is visible (calls end,
+        // PiP windows close). First refresh triggers the one-time Screen
+        // Recording prompt. The task cancels itself when the tab disappears.
+        .task {
+            while !Task.isCancelled {
+                pip.refreshWindows(prompting: true)
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    private func controlLabel(icon: String, label: String, tint: Color) -> some View {
+        ControlTile(icon: icon, label: label, tint: tint)
+    }
+
+    private struct ControlButton: View {
+        var icon: String
+        var label: String
+        var tint: Color
+        var action: () -> Void
+
+        var body: some View {
+            Button(action: action) {
+                ControlTile(icon: icon, label: label, tint: tint)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+private struct PiPLayerView: NSViewRepresentable {
+    let layer: CALayer
+
+    final class HostView: NSView {
+        let hosted: CALayer
+
+        init(hosted: CALayer) {
+            self.hosted = hosted
+            super.init(frame: .zero)
+            wantsLayer = true
+            layer?.addSublayer(hosted)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func layout() {
+            super.layout()
+            hosted.frame = bounds
+        }
+    }
+
+    func makeNSView(context: Context) -> HostView { HostView(hosted: layer) }
+    func updateNSView(_ nsView: HostView, context: Context) {}
 }
 
 /// Temperature chip in the top strip (next to the gear).
@@ -277,13 +448,9 @@ private struct MediaWidget: View {
                 .onTapGesture { media.openPlayer() }
                 .help("Open player")
                 .overlay(alignment: .bottomTrailing) {
-                    if let appURL = NSWorkspace.shared.urlForApplication(
-                        withBundleIdentifier: np.bundleID) {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: appURL.path))
-                            .resizable()
-                            .frame(width: 24, height: 24)
-                            .offset(x: 6, y: 6)
-                    }
+                    AppIconImage(bundleID: np.bundleID)
+                        .frame(width: 24, height: 24)
+                        .offset(x: 6, y: 6)
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
@@ -310,9 +477,9 @@ private struct MediaWidget: View {
                         .tint(.white)
                         .scaleEffect(y: 0.6)
                     HStack {
-                        Text(Self.time(np.position))
+                        Text(TimeFormat.mmss(np.position))
                         Spacer()
-                        Text(Self.time(np.duration))
+                        Text(TimeFormat.mmss(np.duration))
                     }
                     .font(.system(size: 8, design: .monospaced))
                     .foregroundStyle(.secondary)
@@ -654,3 +821,59 @@ private struct DevicesWidget: View {
     }
 }
 
+
+
+/// The one control-tile style (menu label and buttons must not drift).
+struct ControlTile: View {
+    var icon: String
+    var label: String
+    var tint: Color
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Image(systemName: icon).font(.system(size: 13))
+            Text(label).font(.system(size: 8, weight: .semibold))
+        }
+        .foregroundStyle(tint)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.14)))
+    }
+}
+
+/// App icon by bundle id, resolved once and cached — the Launch Services
+/// lookup was previously re-run on every body evaluation at three sites.
+struct AppIconImage: View {
+    let bundleID: String
+    var fallbackSymbol = "app.fill"
+
+    @MainActor private static var cache: [String: NSImage] = [:]
+
+    var body: some View {
+        if let icon = Self.icon(for: bundleID) {
+            Image(nsImage: icon).resizable()
+        } else {
+            Image(systemName: fallbackSymbol).foregroundStyle(.secondary)
+        }
+    }
+
+    @MainActor private static func icon(for bundleID: String) -> NSImage? {
+        if let cached = cache[bundleID] { return cached }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        else { return nil }
+        let icon = NSWorkspace.shared.icon(forFile: url.path)
+        cache[bundleID] = icon
+        return icon
+    }
+}
+
+/// Shared elapsed/track-time formatter (was three drifting copies).
+enum TimeFormat {
+    static func mmss(_ seconds: Double) -> String {
+        let t = max(0, Int(seconds.rounded()))
+        if t >= 3600 {
+            return String(format: "%d:%02d:%02d", t / 3600, (t % 3600) / 60, t % 60)
+        }
+        return String(format: "%d:%02d", t / 60, t % 60)
+    }
+}

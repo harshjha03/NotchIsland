@@ -30,8 +30,10 @@ cp .build/debug/NotchIsland "$APP/Contents/MacOS/NotchIsland"
 cp "$ADAPTER/bin/mediaremote-adapter.pl" "$APP/Contents/Resources/"
 cp -R "$FRAMEWORK" "$APP/Contents/Resources/"
 cp Assets/AppIcon.icns "$APP/Contents/Resources/"
-# Ad-hoc signature: enough for a stable local TCC identity.
-codesign -f -s - "$APP" 2>/dev/null
+# Stable signing identity (shared with package.sh): ad-hoc signatures change
+# per build, invalidating TCC grants on every rebuild.
+. "$(dirname "$0")/lib-sign.sh"
+sign_app "$APP"
 
 pkill -x NotchIsland 2>/dev/null || true
 open "$APP"

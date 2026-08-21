@@ -295,6 +295,13 @@ Tap a file to AirDrop it, or "AirDrop all" / "Clear".
 | Media (fallback) | Apple Events → Music/Spotify | Automation | first query per app |
 | Camera mirror | AVFoundation | Camera | first Mirror click |
 | Weather | CoreLocation | Location | on enabling Weather |
+| Call detection | CoreMediaIO/CoreAudio "DeviceIsRunningSomewhere" polls | **none** | never |
+| PiP / call mirroring (PiPService, CallDetectionService) | ScreenCaptureKit `desktopIndependentWindow` + CGWindowList titles | Screen Recording | first PiP window-list load; auto paths gated on `CGPreflightScreenCaptureAccess` |
+
+An end-call-via-Accessibility feature was built and REMOVED (user choice) —
+the app must not reference AXUIElement/AXIsProcessTrusted. Signing uses a
+self-signed "NotchIsland Dev" cert so TCC grants survive rebuilds (ad-hoc
+signatures invalidated them every build).
 
 Removed during development (were in the original spec, cut as low-value/fragile):
 Calendar peek (EventKit), Focus/DND status (needed Full Disk Access), Notification

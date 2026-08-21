@@ -70,22 +70,80 @@ when the menu bar has room to show it).
   Quit. Note: on notched Macs macOS silently hides menu-bar status items
   that don't fit, so the island's gear is the reliable path.
 
-## Permissions
+## Permissions — what the app asks for, and why
 
-Everything except Media is zero-permission by design.
+NotchIsland is a little helper that lives in the black notch at the top of
+your screen. For some of its tricks, your Mac wants to check with you first —
+it shows a question, and you say yes or no. The app only ever asks **when you
+use that trick**, never all at once. Say no, and that one trick stays off;
+everything else keeps working.
 
-- **Media** (off by default): enabling it sends Apple Events to Music/Spotify,
-  which triggers macOS's one-time **Automation** consent prompt per player —
-  the first time that player is running while the widget is on. Until Phase 6
-  packages a real `.app`, the prompt is attributed to the terminal that
-  launched the binary; revoke/re-grant under System Settings → Privacy &
-  Security → Automation. The usage string lives in `Info.plist`, embedded
-  into the executable via `-sectcreate` (see `Package.swift`).
-- **Camera mirror**: one-time Camera prompt on first click of the circle.
+Here are the four questions your Mac may ask, in kid-simple words:
 
-- **Launch at login** uses `SMAppService`, which requires a real `.app`
-  bundle; running as a bare `swift build` binary it will show an error in
-  Settings. It will work after Phase 6 packaging.
+### 1. 📺 Screen Recording — "can I show a tiny copy of a window in the notch?"
+
+When you use the **PiP tab** (putting your video or your call inside the
+notch), the app needs to *see* that window so it can paint a small copy of it.
+That's all Screen Recording is used for — showing YOU your own windows,
+smaller. Nothing is recorded, saved, or sent anywhere.
+
+**How to allow it:** the first time you open the PiP tab, your Mac shows a
+message → click "Open System Settings" → find **NotchIsland** in the list →
+turn the switch **ON** → reopen the app.
+
+![Screen Recording settings](Source/Assets/docs/screen-recording.png)
+
+### 2. 🎵 Automation — "can I talk to your music apps?"
+
+To show which song is playing and to press play/pause/next **for you**, the
+app needs to talk to Music and Spotify. Your Mac asks once per music app,
+the first time it happens. If you ever change your mind, the switches live
+here:
+
+![Automation settings](Source/Assets/docs/automation.png)
+
+### 3. 🪞 Camera — "can I show your face in the Mirror?"
+
+The round **Mirror** button shows you… you! Like a pocket mirror. The camera
+turns on only while the mirror is open, and the little green camera light
+tells you when. Click the mirror again and it's off. Asked once, the first
+time you click Mirror.
+
+![Camera settings](Source/Assets/docs/camera.png)
+
+### 4. ⛅ Weather (Location) — "can I know where you are, to show YOUR weather?"
+
+The weather chip needs to know roughly where you are, or it would show
+someone else's rain. Only asked if you turn Weather on in Settings (it's off
+until you do).
+
+![Location settings](Source/Assets/docs/location.png)
+
+### Things it NEVER asks for
+
+No microphone listening. No reading your files. No calendar. No keyboard
+watching. No Accessibility control. If your Mac ever asks for those on
+NotchIsland's behalf — something is wrong; don't allow it.
+
+### For grown-ups: the technical bits
+
+| Permission | Used by | When prompted |
+|---|---|---|
+| Screen Recording | PiP / call mirroring (ScreenCaptureKit + window titles) | first time the PiP tab loads its window list |
+| Automation (per app) | Music/Spotify now-playing + transport (Apple Events) | media widget on + that player running |
+| Camera | Mirror circle | first click of Mirror |
+| Location | Weather chip (off by default) | enabling Weather |
+
+Everything else — battery, stats, devices/audio switching, volume HUD, tray,
+clipboard, call *detection* (camera/mic-in-use flags) — is zero-permission.
+Network: three HTTPS endpoints only — open-meteo.com (weather, opt-in),
+api.github.com (update check), Spotify's image CDN (cover art, fallback mode
+only). No analytics, no telemetry. Subprocesses are Apple's own binaries
+(`perl` for the vendored MediaRemote adapter, `system_profiler` for Bluetooth
+battery).
+
+**Launch at login** uses `SMAppService` and works from the installed
+`/Applications` bundle (not from a bare `swift run` binary).
 
 ## Packaging (Phase 6)
 

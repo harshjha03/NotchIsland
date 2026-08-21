@@ -65,6 +65,7 @@ final class IslandPanel: NSPanel {
             height: collapsedSize.height
         )
         container.onHoverChange = { viewModel.isExpanded = $0 }
+        container.isPinned = { [weak viewModel] in viewModel?.isPinned ?? false }
         // Two-finger swipes inside the open island: horizontal skips tracks,
         // vertical switches which player the media card controls.
         container.onScroll = { [weak viewModel] deltaX, deltaY in
@@ -76,6 +77,7 @@ final class IslandPanel: NSPanel {
             viewModel: viewModel,
             media: viewModel.media,
             volumeHUD: viewModel.volumeHUD,
+            calls: viewModel.calls,
             collapsedSize: collapsedSize,
             expandedSize: panelSize,
             collapsedRadius: Self.collapsedRadius
@@ -105,6 +107,8 @@ final class IslandPanel: NSPanel {
 
         var collapsedRectInView = NSRect.zero
         var onHoverChange: ((Bool) -> Void)?
+        /// While pinned, the island refuses to collapse (and stays clickable).
+        var isPinned: (() -> Bool)?
         var onScroll: ((CGFloat, CGFloat) -> Void)?
         private var hovering = false
         private var dwellTimer: Timer?
@@ -204,6 +208,9 @@ final class IslandPanel: NSPanel {
 
         private func setHover(_ hover: Bool) {
             guard hover != hovering else { return }
+            // Single collapse gate: every path (exit, global monitor, dwell
+            // re-check) funnels through here, so pinning guards them all.
+            if !hover, isPinned?() == true { return }
             hovering = hover
             window?.ignoresMouseEvents = !hover
             onHoverChange?(hover)

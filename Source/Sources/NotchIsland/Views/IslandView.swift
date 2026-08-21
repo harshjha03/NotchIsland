@@ -8,6 +8,7 @@ struct IslandView: View {
     @ObservedObject var viewModel: IslandViewModel
     @ObservedObject var media: MediaService
     @ObservedObject var volumeHUD: VolumeHUDService
+    @ObservedObject var calls: CallDetectionService
     var collapsedSize: CGSize
     var expandedSize: CGSize
     var collapsedRadius: CGFloat
@@ -20,9 +21,12 @@ struct IslandView: View {
     var body: some View {
         let expanded = viewModel.isExpanded
         let hud = expanded ? nil : volumeHUD.hud
-        let showPill = !expanded && hud == nil && media.pill != nil
+        let call = expanded || hud != nil ? nil : calls.activeCall
+        let showPill = !expanded && hud == nil && call == nil && media.pill != nil
         let radius = expanded ? Self.expandedRadius : collapsedRadius
-        let collapsedExtra: CGFloat = hud != nil ? Self.hudExtra : (showPill ? Self.pillExtra : 0)
+        let collapsedExtra: CGFloat = hud != nil
+            ? Self.hudExtra
+            : (call != nil || showPill ? Self.pillExtra : 0)
         let width = expanded ? expandedSize.width : collapsedSize.width + collapsedExtra
         let height = expanded ? expandedSize.height : collapsedSize.height
         let shape = UnevenRoundedRectangle(
@@ -48,6 +52,10 @@ struct IslandView: View {
                         VolumeHUDView(hud: hud)
                             .frame(width: width, height: height)
                             .transition(.opacity)
+                    } else if let call {
+                        CallPill(call: call)
+                            .frame(width: width, height: height)
+                            .transition(.opacity)
                     } else if showPill {
                         LivePill(media: media)
                             .frame(width: width, height: height)
@@ -59,7 +67,33 @@ struct IslandView: View {
         .animation(Self.spring, value: expanded)
         .animation(Self.spring, value: showPill)
         .animation(Self.spring, value: hud != nil)
+        .animation(Self.spring, value: call != nil)
         .ignoresSafeArea()
+    }
+}
+
+/// Active-call indicator: app icon on the left wing, live mic dot and
+/// elapsed time on the right.
+private struct CallPill: View {
+    var call: CallDetectionService.Call
+
+    var body: some View {
+        HStack {
+            AppIconImage(bundleID: call.bundleID, fallbackSymbol: "phone.fill")
+                .frame(width: 18, height: 18)
+            Spacer()
+            HStack(spacing: 3) {
+                Image(systemName: call.hasVideo ? "video.fill" : "mic.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.green)
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(TimeFormat.mmss(context.date.timeIntervalSince(call.started)))
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+            }
+        }
+        .padding(.horizontal, 7)
     }
 }
 

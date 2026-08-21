@@ -57,12 +57,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             viewModel.weather.setEnabled(true)
         }
         viewModel.updates.check()
+        if defaults.object(forKey: WidgetKey.pip) as? Bool ?? true {
+            viewModel.pip.startAutoGrab()  // no-ops without Screen Recording
+        }
+        if defaults.object(forKey: WidgetKey.calls) as? Bool ?? true {
+            viewModel.calls.setEnabled(true)
+        }
     }
 
     /// (Re)create the panel on the current main screen. Called at launch and
     /// whenever displays are added/removed/rearranged.
     @objc private func placePanel() {
         panel?.close()
+        // The fresh panel starts collapsed and click-transparent; stale
+        // expanded/pinned state would render an expanded island whose
+        // window ignores every click (dead ghost after display changes).
+        viewModel.isPinned = false
+        viewModel.isExpanded = false
         guard let screen = NSScreen.main ?? NSScreen.screens.first else {
             panel = nil
             return
@@ -113,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 defer: false
             )
             window.title = "NotchIsland Settings"
-            window.contentView = NSHostingView(rootView: SettingsView())
+            window.contentView = NSHostingView(rootView: SettingsView(viewModel: viewModel))
             window.isReleasedWhenClosed = false
             window.center()
             settingsWindow = window

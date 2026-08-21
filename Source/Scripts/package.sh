@@ -48,8 +48,10 @@ if [ -n "$SIGN_ID" ]; then
     "$APP/Contents/Resources/MediaRemoteAdapter.framework/MediaRemoteAdapter"
   codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$APP"
 else
-  codesign --force --deep -s - "$APP"
-  echo "note: ad-hoc signed — set SIGN_ID for a Developer ID build"
+  # Local dev cert (stable TCC identity across builds), ad-hoc fallback —
+  # same helper as run-app.sh so the identities can never drift apart.
+  . "$(dirname "$0")/lib-sign.sh"
+  sign_app "$APP"
 fi
 
 # The DMG lands at the repo root (one level above the Source package).
