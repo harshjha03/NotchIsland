@@ -34,6 +34,7 @@ struct ExpandedView: View {
 
     private enum Tab { case island, tray, clips }
     @State private var tab: Tab = .island
+    @State private var dropTargeted = false
 
     var body: some View {
         VStack(spacing: 6) {
@@ -109,6 +110,22 @@ struct ExpandedView: View {
         }
         .onAppear { if showWeather { viewModel.weather.refreshIfStale() } }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Whole-island drop target: dragging a file anywhere over the open
+        // island jumps to the Tray tab (front-and-center drop zone) and
+        // captures the file. Fires reliably once the panel is interactive —
+        // unlike guessing the drag from a passive global monitor.
+        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+            for provider in providers {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    Task { @MainActor in viewModel.tray.add(url) }
+                }
+            }
+            return true
+        }
+        .onChange(of: dropTargeted) { _, targeted in
+            if targeted { tab = .tray }
+        }
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
     }
@@ -373,7 +390,7 @@ private struct TrayWidget: View {
                 VStack(spacing: 3) {
                     Image(systemName: "tray.and.arrow.down")
                         .font(.system(size: 16))
-                    Text("Drop files here — tap one to AirDrop")
+                    Text("Drop files here — tap to AirDrop, drag out to copy")
                         .font(.system(size: 10))
                 }
                 .foregroundStyle(.secondary)
@@ -391,7 +408,11 @@ private struct TrayWidget: View {
                                     .lineLimit(1)
                                     .frame(maxWidth: 48)
                             }
+                            // Tap = AirDrop; drag out = copy to Finder / any
+                            // app (drop wherever you want the file).
                             .onTapGesture { tray.airDrop([url]) }
+                            .onDrag { NSItemProvider(contentsOf: url) ?? NSItemProvider() }
+                            .help("Tap to AirDrop · drag out to copy elsewhere")
                         }
                     }
                     HStack(spacing: 12) {
