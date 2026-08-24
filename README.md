@@ -35,7 +35,7 @@ there fails silently with error -1743).
 Quit via the island's gear → Settings → Quit (or the menu-bar capsule icon,
 when the menu bar has room to show it).
 
-## Current features (Phases 0–5)
+## Current features
 
 - Black island merged with the notch; floating capsule on non-notched displays.
 - Hover the notch to expand (0.15s dwell filters accidental pass-throughs);
