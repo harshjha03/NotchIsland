@@ -3,6 +3,16 @@
 A Dynamic Island for the MacBook notch. Native Swift 6 + SwiftUI/AppKit,
 non-sandboxed, menu-bar only (no Dock icon).
 
+## ⬇️ Download
+
+**[Download NotchIsland.dmg (latest)](https://github.com/harshjha03/NotchIsland/releases/latest/download/NotchIsland.dmg)**
+· [all releases](https://github.com/harshjha03/NotchIsland/releases)
+
+Apple Silicon, macOS 15+. Open the DMG and **double-click NotchIsland** — it
+installs itself to Applications and ejects the disk image. If macOS blocks it
+("could not verify…"), allow it once under System Settings → Privacy &
+Security → **Open Anyway** (this build isn't notarized yet).
+
 ## Layout
 
 - `NotchIsland.dmg` — the installer (double-click the app inside to install).
