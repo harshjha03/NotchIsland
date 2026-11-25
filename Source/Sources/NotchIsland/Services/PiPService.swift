@@ -111,6 +111,11 @@ final class PiPService: NSObject, ObservableObject {
         title.lowercased().contains("call")
     }
 
+    /// Apps that ALWAYS title their call windows ("… WhatsApp video call"):
+    /// an untitled window there is a chat, never a call — don't fall back to
+    /// it. Other apps (FaceTime, Zoom) keep the largest-window fallback.
+    private static let callTitledAppIDs: Set<String> = ["net.whatsapp.WhatsApp"]
+
     /// One shared app list with call detection — the picker and auto-mirror
     /// must agree on what counts as a call app.
     private static var callAppIDs: [String] { CallDetectionService.knownApps.map(\.id) }
@@ -195,7 +200,8 @@ final class PiPService: NSObject, ObservableObject {
             let callLike = candidates.filter {
                 Self.isCallTitle(Self.title(of: $0, in: cgTitles))
             }
-            var pool = callLike.isEmpty ? candidates : callLike
+            var pool = callLike.isEmpty && !Self.callTitledAppIDs.contains(bundleID)
+                ? candidates : callLike
             // Prefer on-screen windows — apps like FaceTime keep stale
             // hidden windows around that mirror as frozen/black.
             let onScreen = pool.filter(\.isOnScreen)
@@ -260,10 +266,11 @@ final class PiPService: NSObject, ObservableObject {
             // window is titled like the app (with an invisible Unicode
             // prefix, so never compare titles for equality). If any window
             // mentions "call", offer only those.
-            for (_, windows) in callWindows {
+            for (bundleID, windows) in callWindows {
                 let inCall = windows.filter { window, _ in
                     Self.isCallTitle(Self.title(of: window, in: cgTitles))
                 }
+                if inCall.isEmpty, Self.callTitledAppIDs.contains(bundleID) { continue }
                 // FaceTime exposes several same-titled windows — dedupe by
                 // size, prefer on-screen ones, and label ambiguous entries
                 // with their size so they're distinguishable.

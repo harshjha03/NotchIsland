@@ -3,14 +3,15 @@ import AudioToolbox
 import CoreAudio
 import CoreMediaIO
 
-/// Detects active calls, permission-free: CoreMediaIO reports whether any
-/// process is using the camera (`DeviceIsRunningSomewhere`) and CoreAudio
-/// the same for the default mic. Cross-referenced with known call apps
-/// that are running.
+/// Detects active calls, permission-free: CoreAudio's per-process objects
+/// report which app is capturing the mic, CoreMediaIO whether any camera is
+/// in use (`DeviceIsRunningSomewhere`). A call needs the known app ITSELF on
+/// the mic — WhatsApp frontmost while something else records, or a camera
+/// used elsewhere, is not a WhatsApp call.
 ///
 /// ponytail: heuristic by design — no public "call" API exists. If several
-/// known apps run, the frontmost wins; mic use by something unlisted (voice
-/// memo etc.) is ignored because no known app matches.
+/// known apps capture, the frontmost wins. Camera use can't be attributed per
+/// process, so `hasVideo` is still global.
 @MainActor
 final class CallDetectionService: ObservableObject {
     struct Call: Equatable {
@@ -67,14 +68,17 @@ final class CallDetectionService: ObservableObject {
             return
         }
         let cameraBusy = !(ownCameraActive?() ?? false) && Self.cameraInUse()
-        guard cameraBusy || Self.micInUse() else {  // mic read short-circuited
-            clearCall()
-            return
+        let capturing = Self.capturingBundleIDs()
+        let onMic = runningKnown.filter { app in
+            let alias = Self.captureAliases[app.id]
+            return capturing.contains { $0.hasPrefix(app.id) || $0 == alias }
         }
 
         // Sticky: an ongoing call keeps its attribution while its app runs
-        // (switching focus to Slack mid-Zoom must not flip the pill).
-        if var call = activeCall, runningKnown.contains(where: { $0.id == call.bundleID }) {
+        // and it still holds the mic or a camera is on (muted video call)
+        // — switching focus to Slack mid-Zoom must not flip the pill.
+        if var call = activeCall, runningKnown.contains(where: { $0.id == call.bundleID }),
+           cameraBusy || onMic.contains(where: { $0.id == call.bundleID }) {
             if cameraBusy, !call.hasVideo {
                 call = Call(bundleID: call.bundleID, appName: call.appName,
                             hasVideo: true, started: call.started)
@@ -86,23 +90,24 @@ final class CallDetectionService: ObservableObject {
             return
         }
 
-        // NEW call needs positive evidence, not mere residency: the app is
-        // frontmost, or it owns a call-titled window. Otherwise the mic use
-        // belongs to something unlisted (voice memo, browser meet) — ignore.
+        // The previous call (if any) is over: fire its end before a new one
+        // can take the slot, so its mirror is dropped.
+        clearCall()
+
+        // NEW call: the app itself is on the mic AND is frontmost or owns a
+        // call-titled window (a backgrounded app's mic use alone — voice
+        // note, lingering audio unit — isn't enough).
         let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        var match = runningKnown.first { $0.id == frontmost }
-        if match == nil {
+        var match = onMic.first { $0.id == frontmost }
+        if match == nil, !onMic.isEmpty {
             let callOwnerPIDs = Self.callWindowOwnerPIDs()
-            match = runningKnown.first { app in
+            match = onMic.first { app in
                 running.contains {
                     $0.bundleIdentifier == app.id && callOwnerPIDs.contains($0.processIdentifier)
                 }
             }
         }
-        guard let match else {
-            clearCall()
-            return
-        }
+        guard let match else { return }
         let call = Call(bundleID: match.id, appName: match.name,
                         hasVideo: cameraBusy, started: Date())
         activeCall = call
@@ -168,28 +173,44 @@ final class CallDetectionService: ObservableObject {
         return false
     }
 
-    /// Any process capturing from the default input device.
-    private static func micInUse() -> Bool {
-        var defaultAddress = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var device = AudioObjectID(kAudioObjectUnknown)
-        var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject), &defaultAddress, 0, nil, &size, &device) == noErr,
-            device != kAudioObjectUnknown
-        else { return false }
+    /// Apps whose call audio is captured by a different process. Matching is
+    /// otherwise by bundle-ID prefix, which covers "<app>.helper" processes.
+    /// ponytail: FaceTime → avconferenced is from platform knowledge, not yet
+    /// observed here; verify with a FaceTime call (see CONTEXT.md §3.3).
+    private static let captureAliases = [
+        "com.apple.FaceTime": "com.apple.avconferenced",
+    ]
 
-        var runAddress = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+    /// Bundle IDs of every process currently capturing audio input, from
+    /// CoreAudio's per-process objects (macOS 14+). No permission needed.
+    static func capturingBundleIDs() -> [String] {
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        var running: UInt32 = 0
-        var runSize = UInt32(MemoryLayout<UInt32>.size)
-        return AudioObjectGetPropertyData(device, &runAddress, 0, nil, &runSize, &running) == noErr
-            && running != 0
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr, size > 0
+        else { return [] }
+        var processes = [AudioObjectID](
+            repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &processes) == noErr
+        else { return [] }
+
+        return processes.compactMap { process in
+            address.mSelector = kAudioProcessPropertyIsRunningInput
+            var running: UInt32 = 0
+            var runSize = UInt32(MemoryLayout<UInt32>.size)
+            guard AudioObjectGetPropertyData(process, &address, 0, nil, &runSize, &running) == noErr,
+                  running != 0
+            else { return nil }
+            address.mSelector = kAudioProcessPropertyBundleID
+            var bundleID: Unmanaged<CFString>?
+            var idSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            guard AudioObjectGetPropertyData(process, &address, 0, nil, &idSize, &bundleID) == noErr
+            else { return nil }
+            return bundleID?.takeRetainedValue() as String?
+        }
     }
 }

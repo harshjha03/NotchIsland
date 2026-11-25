@@ -177,7 +177,9 @@ only), adapter art as base64 in the stream.
   merged by window id. Call-window selection: prefer titles containing
   "call", layers ≤3 (WhatsApp uses layer 3), prefer on-screen (FaceTime keeps
   stale hidden windows that mirror frozen), dedupe same-titled windows by
-  size with size-labeled menu entries.
+  size with size-labeled menu entries. WhatsApp always titles its call
+  windows, so it never falls back to an untitled window (that's the chat) —
+  neither in auto-mirror nor in the switcher (`callTitledAppIDs`).
 - **Switcher menu (Change/Pick)**: deliberately narrow — call-app windows +
   browser PiP windows only; refreshes every 3s while the tab is visible plus
   on call end. One shared 2.5s-cached SCShareableContent fetch serves scan +
@@ -198,16 +200,20 @@ only), adapter art as base64 in the stream.
 
 Zero-permission: every 3s (cheapest check first — known call app running?
 else bail) read CoreMediaIO `kCMIODevicePropertyDeviceIsRunningSomewhere`
-(any camera in use by anyone) and CoreAudio
-`kAudioDevicePropertyDeviceIsRunningSomewhere` on the default input (mic).
-Known apps: FaceTime, WhatsApp, Zoom, Teams, Slack, Discord, Telegram (one
-list, shared with PiP's switcher).
+(any camera in use by anyone) and CoreAudio's per-process objects
+(`kAudioHardwarePropertyProcessObjectList` → `IsRunningInput` + `BundleID`:
+WHICH apps are on the mic). Known apps: FaceTime, WhatsApp, Zoom, Teams,
+Slack, Discord, Telegram (one list, shared with PiP's switcher). An app
+counts as on the mic if a capturing bundle ID starts with its ID (covers
+`.helper` processes) or matches `captureAliases` (FaceTime →
+`com.apple.avconferenced` — unverified, confirm with a real FaceTime call).
 
 **Attribution logic** (anti-false-positive): an *ongoing* call is **sticky**
-to its app while that app runs (focus changes can't flip the pill or reset
-the timer). A *new* call needs positive evidence — the app is frontmost OR
-owns a call-titled window — so idle Slack + a Voice Memo never fabricates a
-"Slack call". Camera busy → `hasVideo`, upgrading mid-call; video calls fire
+to its app while that app runs AND (it's still on the mic OR a camera is on)
+— focus changes can't flip the pill or reset the timer. A *new* call needs
+the app ITSELF on the mic, plus frontmost OR a call-titled window — so
+WhatsApp frontmost while another app records, or a camera used elsewhere,
+never fabricates a "WhatsApp call". Camera busy → `hasVideo`, upgrading mid-call; video calls fire
 the auto-mirror hook every tick (consumer dedupes + failure-caps). Call end
 fires `onCallEnded(bundleID)` → drops the mirror only if it WAS that call.
 Own camera Mirror is excluded from the camera signal (documented limitation:
