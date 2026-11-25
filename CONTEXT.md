@@ -219,8 +219,28 @@ fires `onCallEnded(bundleID)` → drops the mirror only if it WAS that call.
 Own camera Mirror is excluded from the camera signal (documented limitation:
 a video call started during Mirror use classifies audio-only until Mirror
 closes). UI: collapsed call pill (app icon · green mic/video glyph · live
-timer) — priority: volume HUD > call pill > media pill; call card in the PiP
-tab with "Mirror call window".
+timer) — priority: volume HUD > headset notice > call pill > media pill;
+call card in the PiP tab with "Mirror call window".
+
+### 3.3a Headset guard — `Services/HeadsetGuardService.swift`
+
+Problem (measured 2026-11-25, JBL Tour Pro 3): macOS drops a Bluetooth
+headset from A2DP (AAC 44.1k) to HFP (mSBC 16k mono — "phone call" sound)
+while any app holds its mic. WhatsApp keeps a voice-processing unit after a
+call/voice note that follows the default input and holds HFP **without ever
+recording** (`DeviceIsRunningSomewhere` = 0). macOS also makes a headset the
+default input on connect, so the follower lands on it automatically.
+
+Rule (3s poll, setting "Keep Bluetooth audio in music quality", default on):
+default output is Bluetooth AND its nominal rate < 44100 AND the default
+input is the same headset (matched by name — separate input/output objects)
+AND that input isn't running AND no detected call — for 2 consecutive ticks
+(3–6s grace) → set the default input to the built-in mic. Followers let go;
+macOS restores A2DP itself (~1s observed). Collapsed notice "Mic → Mac".
+Never fires during a real call/recording (the mic runs). Limits: an app
+that captures the headset BY ID (not via default) can't be released this
+way; no built-in mic (Mac mini) → no-op; a deliberately chosen headset mic
+with a holder attached gets switched back (toggle off to opt out).
 
 ### 3.4 The rest, briefly
 
@@ -330,6 +350,8 @@ Notch-Island/
   attribution goes to the terminal and cached denials fail silently with
   error -1743; `tccutil reset <service> com.harshjha.NotchIsland` clears).
 - **Release:** bump `CFBundleShortVersionString` → `./Source/Scripts/package.sh`
+  (CLT-only Macs on the 27.x SDK: SwiftUI `@State` macro plugin is missing —
+  prefix with `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk`)
   → `gh release create vX.Y.Z NotchIsland.dmg --title … --notes …`. Vercel-style
   evergreen download link: `releases/latest/download/NotchIsland.dmg`.
   Installed apps flag the new version via UpdateService.

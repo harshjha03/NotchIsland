@@ -24,9 +24,11 @@ final class IslandViewModel: ObservableObject {
     let updates = UpdateService()
     let pip = PiPService()
     let calls = CallDetectionService()
+    let headsetGuard = HeadsetGuardService()
 
     init() {
         calls.ownCameraActive = { [weak self] in self?.camera.isRunning ?? false }
+        headsetGuard.isInCall = { [weak self] in self?.calls.activeCall != nil }
         // Lets a mirror started while collapsed pause itself immediately.
         pip.isIslandExpanded = { [weak self] in self?.isExpanded ?? false }
         media.isIslandExpanded = { [weak self] in self?.isExpanded ?? false }

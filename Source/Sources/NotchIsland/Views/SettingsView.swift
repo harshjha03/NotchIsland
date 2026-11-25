@@ -14,6 +14,7 @@ struct SettingsView: View {
     @AppStorage(WidgetKey.devices) private var devices = true
     @AppStorage(WidgetKey.pip) private var pip = true
     @AppStorage(WidgetKey.calls) private var calls = true
+    @AppStorage(WidgetKey.headsetGuard) private var headsetGuard = true
     @AppStorage(WidgetKey.volumeHUD) private var volumeHUD = true
     @AppStorage(WidgetKey.clipboard) private var clipboard = false
     @AppStorage(WidgetKey.weather) private var weather = false
@@ -63,6 +64,15 @@ struct SettingsView: View {
                     }
                 if calls {
                     Text("Shows a call pill when a known app uses the camera/mic; video calls mirror into the island automatically.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Toggle("Keep Bluetooth audio in music quality", isOn: $headsetGuard)
+                    .onChange(of: headsetGuard) { _, enable in
+                        viewModel.headsetGuard.setEnabled(enable)
+                    }
+                if headsetGuard {
+                    Text("When an app holds your headphones' mic without recording (music turns to phone-call quality), switch the input back to the Mac's mic.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

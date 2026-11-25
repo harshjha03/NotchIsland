@@ -9,6 +9,7 @@ struct IslandView: View {
     @ObservedObject var media: MediaService
     @ObservedObject var volumeHUD: VolumeHUDService
     @ObservedObject var calls: CallDetectionService
+    @ObservedObject var headsetGuard: HeadsetGuardService
     var collapsedSize: CGSize
     var expandedSize: CGSize
     var collapsedRadius: CGFloat
@@ -21,10 +22,12 @@ struct IslandView: View {
     var body: some View {
         let expanded = viewModel.isExpanded
         let hud = expanded ? nil : volumeHUD.hud
-        let call = expanded || hud != nil ? nil : calls.activeCall
-        let showPill = !expanded && hud == nil && call == nil && media.pill != nil
+        let notice = expanded || hud != nil ? nil : headsetGuard.notice
+        let call = expanded || hud != nil || notice != nil ? nil : calls.activeCall
+        let showPill = !expanded && hud == nil && notice == nil && call == nil
+            && media.pill != nil
         let radius = expanded ? Self.expandedRadius : collapsedRadius
-        let collapsedExtra: CGFloat = hud != nil
+        let collapsedExtra: CGFloat = hud != nil || notice != nil
             ? Self.hudExtra
             : (call != nil || showPill ? Self.pillExtra : 0)
         let width = expanded ? expandedSize.width : collapsedSize.width + collapsedExtra
@@ -52,6 +55,10 @@ struct IslandView: View {
                         VolumeHUDView(hud: hud)
                             .frame(width: width, height: height)
                             .transition(.opacity)
+                    } else if let notice {
+                        HeadsetNoticeView(text: notice)
+                            .frame(width: width, height: height)
+                            .transition(.opacity)
                     } else if let call {
                         CallPill(call: call)
                             .frame(width: width, height: height)
@@ -67,6 +74,7 @@ struct IslandView: View {
         .animation(Self.spring, value: expanded)
         .animation(Self.spring, value: showPill)
         .animation(Self.spring, value: hud != nil)
+        .animation(Self.spring, value: notice != nil)
         .animation(Self.spring, value: call != nil)
         .ignoresSafeArea()
     }
@@ -94,6 +102,26 @@ private struct CallPill: View {
             }
         }
         .padding(.horizontal, 7)
+    }
+}
+
+/// Headphones on the left wing, what changed on the right wing.
+private struct HeadsetNoticeView: View {
+    var text: String
+
+    var body: some View {
+        HStack {
+            Image(systemName: "headphones")
+                .font(.system(size: 11))
+                .foregroundStyle(.green)
+                .frame(width: 18)
+            Spacer()
+            Text(text)
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(.white.opacity(0.9))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 8)
     }
 }
 

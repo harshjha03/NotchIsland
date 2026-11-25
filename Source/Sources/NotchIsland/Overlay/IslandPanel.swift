@@ -78,6 +78,7 @@ final class IslandPanel: NSPanel {
             media: viewModel.media,
             volumeHUD: viewModel.volumeHUD,
             calls: viewModel.calls,
+            headsetGuard: viewModel.headsetGuard,
             collapsedSize: collapsedSize,
             expandedSize: panelSize,
             collapsedRadius: Self.collapsedRadius

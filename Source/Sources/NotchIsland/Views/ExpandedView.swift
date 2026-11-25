@@ -15,6 +15,7 @@ enum WidgetKey {
     static let weather = "widget.weather"
     static let pip = "widget.pip"
     static let calls = "widget.calls"
+    static let headsetGuard = "widget.headsetGuard"
     // Appearance
     static let dwell = "appearance.dwell"
     static let fahrenheit = "appearance.fahrenheit"
