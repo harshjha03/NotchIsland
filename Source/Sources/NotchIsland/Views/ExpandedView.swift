@@ -445,6 +445,9 @@ private struct MediaWidget: View {
                 }
                 .frame(width: 76, height: 76)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
+                // One UI: artwork shrinks a touch while paused.
+                .scaleEffect(np.isPlaying ? 1 : 0.88)
+                .animation(.spring(duration: 0.4, bounce: 0.3), value: np.isPlaying)
                 .contentShape(Rectangle())
                 .onTapGesture { media.openPlayer() }
                 .help("Open player")
@@ -457,7 +460,7 @@ private struct MediaWidget: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(np.title)
                         .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(2)
+                        .lineLimit(1)  // fixed-height card; 2 lines + seek bar overflowed it
                     Text(np.artist)
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
@@ -473,30 +476,192 @@ private struct MediaWidget: View {
                     .buttonStyle(.plain)
                     .font(.system(size: 11))
                     .padding(.top, 2)
-                    ProgressView(value: min(np.position, np.duration), total: max(np.duration, 1))
-                        .progressViewStyle(.linear)
-                        .tint(.white)
-                        .scaleEffect(y: 0.6)
-                    HStack {
-                        Text(TimeFormat.mmss(np.position))
-                        Spacer()
-                        Text(TimeFormat.mmss(np.duration))
-                    }
-                    .font(.system(size: 8, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    WaveSeekBar(np: np, accent: np.artwork?.accentColor ?? .white) { media.seek(to: $0) }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // Fill the card's inner area exactly so the tint below matches the card.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .contentShape(Rectangle())
+            // One UI: card tinted by blurred artwork, crossfading per track.
+            // Color.clear fixes the size (a scaledToFill image reports its
+            // overflowing size, so clipping it directly leaks out of the card);
+            // padding(-10) then grows it over Card's inset.
+            .background {
+                if let artwork = np.artwork {
+                    Color.clear
+                        .overlay {
+                            Image(nsImage: artwork)
+                                .resizable()
+                                .scaledToFill()
+                                .blur(radius: 30, opaque: true)  // no faded/transparent edges
+                        }
+                        .overlay(Color.black.opacity(0.35))
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .padding(-10)
+                        .opacity(0.6)
+                        .id(np.title)
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                }
+            }
+            .animation(.easeInOut(duration: 0.5), value: np.title)
             // Swipe gestures only arm while the cursor is over this card.
             .onHover { media.swipeArmed = $0 }
             .onDisappear { media.swipeArmed = false }
         }
     }
+}
 
-    private static func time(_ s: Double) -> String {
-        let t = Int(s.rounded())
-        return String(format: "%d:%02d", t / 60, t % 60)
+/// One UI–style seek bar: thick accent bar for the played part with
+/// translucent "hills" drifting on top of it (peaking ~¾ along, dropping
+/// into the thumb), a ringed accent thumb, and a light track for the rest.
+/// Hills flatten on pause/scrub; drag anywhere to seek. The timeline only
+/// ticks while playing (no idle animation).
+private struct WaveSeekBar: View {
+    let np: MediaService.NowPlaying
+    let accent: Color
+    let onSeek: (Double) -> Void
+
+    /// 0...1 while the user is dragging.
+    @State private var scrub: Double?
+    @State private var level: CGFloat = 0
+
+    private var wavy: Bool { np.isPlaying && scrub == nil && np.duration > 0 }
+
+    private static let bar: CGFloat = 4
+    private static let hillHeight: CGFloat = 16
+    /// (wavelength, drift speed pt/s, offset, height scale, fill)
+    private static let layers: [(CGFloat, CGFloat, CGFloat, CGFloat, Double)] = [
+        (52, 14, 0.0, 1.00, 0.80),
+        (34, -9, 2.1, 0.80, 0.50),
+        (71, 22, 4.3, 0.65, 0.60),
+    ]
+
+    var body: some View {
+        TimelineView(.animation(paused: !np.isPlaying || scrub != nil)) { ctx in
+            let position = np.position(at: ctx.date)
+            let fraction = scrub ?? (np.duration > 0 ? position / np.duration : 0)
+            let t = CGFloat(ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1000))
+            let thumb: CGFloat = scrub == nil ? 11 : 14
+            VStack(spacing: 1) {
+                GeometryReader { geo in
+                    let x = geo.size.width * fraction
+                    let gap = thumb / 2 + 3
+                    let barY = geo.size.height - Self.bar / 2 - 3
+                    ZStack(alignment: .topLeading) {
+                        ForEach(Self.layers.indices, id: \.self) { i in
+                            let (wl, speed, offset, scale, alpha) = Self.layers[i]
+                            HillShape(wavelength: wl, phase: t * speed / wl * 2 * .pi + offset,
+                                      height: Self.hillHeight * scale * level, baseY: barY)
+                                .fill(i == 1 ? Color.white.opacity(alpha * 0.6) : accent.opacity(alpha))
+                                .frame(width: x)
+                        }
+                        Capsule()
+                            .fill(accent)
+                            .frame(width: max(x - gap, 0), height: Self.bar)
+                            .offset(y: barY - Self.bar / 2)
+                        Capsule()
+                            .fill(.white.opacity(0.3))
+                            .frame(width: max(geo.size.width - x - gap, 0), height: Self.bar)
+                            .offset(x: min(x + gap, geo.size.width), y: barY - Self.bar / 2)
+                        Circle()
+                            .fill(accent)
+                            .overlay(Circle().strokeBorder(.white, lineWidth: 2))
+                            .frame(width: thumb, height: thumb)
+                            .shadow(color: accent.opacity(0.8), radius: 4)
+                            .offset(x: x - thumb / 2, y: barY - thumb / 2)
+                            .opacity(np.duration > 0 ? 1 : 0)
+                            .animation(.spring(duration: 0.25, bounce: 0.4), value: scrub == nil)
+                    }
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { scrub = min(max($0.location.x / geo.size.width, 0), 1) }
+                            .onEnded { _ in
+                                if let scrub { onSeek(scrub * np.duration) }
+                                scrub = nil
+                            }
+                    )
+                }
+                .frame(height: 25)  // 16pt hills + bar + thumb
+                HStack {
+                    Text(TimeFormat.mmss(scrub.map { $0 * np.duration } ?? position))
+                    Spacer()
+                    Text(TimeFormat.mmss(np.duration))
+                }
+                .font(.system(size: 8, design: .monospaced))
+                .foregroundStyle(.secondary)
+            }
+        }
+        .disabled(np.duration <= 0)  // live streams can't seek
+        .onAppear { level = wavy ? 1 : 0 }
+        .onChange(of: wavy) { _, on in
+            withAnimation(.easeInOut(duration: 0.6)) { level = on ? 1 : 0 }
+        }
+    }
+}
+
+/// One filled hill layer sitting on the bar. Envelope rises from the left,
+/// peaks ~¾ along and drops to zero at the thumb.
+private struct HillShape: Shape {
+    var wavelength: CGFloat
+    var phase: CGFloat
+    var height: CGFloat
+    var baseY: CGFloat
+
+    var animatableData: CGFloat {
+        get { height }
+        set { height = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let w = rect.width
+        guard w > 1, height > 0.05 else { return path }
+        func y(_ x: CGFloat) -> CGFloat {
+            let u = x / w
+            // u^1.5 · √(1-u), normalised so the peak (u = 0.75) is 1.
+            let envelope = pow(u, 1.5) * (1 - u).squareRoot() / 0.3248
+            let wave = 0.55 + 0.45 * sin(x / wavelength * 2 * .pi - phase)
+            return baseY - height * envelope * wave
+        }
+        path.move(to: CGPoint(x: 0, y: baseY))
+        var x: CGFloat = 0
+        while x < w {
+            path.addLine(to: CGPoint(x: x, y: y(x)))
+            x += 1
+        }
+        path.addLine(to: CGPoint(x: w, y: baseY))
+        path.closeSubpath()
+        return path
+    }
+}
+
+private extension NSImage {
+    /// Vivid average colour of the artwork, for the One UI accent. nil for
+    /// near-greyscale art (caller falls back to white).
+    /// ponytail: 1-px average, cheap enough to run per publish; switch to
+    /// dominant-colour clustering if tints look muddy.
+    var accentColor: Color? {
+        guard let cg = cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        var px = [UInt8](repeating: 0, count: 4)
+        let drawn: Bool = px.withUnsafeMutableBytes { buf in
+            guard let ctx = CGContext(
+                data: buf.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            ctx.interpolationQuality = .high
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
+        }
+        guard drawn else { return nil }
+        let rgb = NSColor(srgbRed: CGFloat(px[0]) / 255, green: CGFloat(px[1]) / 255,
+                          blue: CGFloat(px[2]) / 255, alpha: 1)
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0
+        rgb.getHue(&h, saturation: &s, brightness: &b, alpha: nil)
+        guard s > 0.12 else { return nil }
+        return Color(hue: h, saturation: max(s, 0.65), brightness: max(b, 0.9))
     }
 }
 

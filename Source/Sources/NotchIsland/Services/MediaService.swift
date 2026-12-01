@@ -27,6 +27,13 @@ final class MediaService: ObservableObject {
         var position: Double
         var duration: Double
         var artwork: NSImage?
+        /// When `position` was sampled; views extrapolate from it.
+        var fetchedAt = Date()
+
+        func position(at date: Date) -> Double {
+            let p = position + (isPlaying ? date.timeIntervalSince(fetchedAt) : 0)
+            return duration > 0 ? min(max(p, 0), duration) : max(p, 0)
+        }
     }
 
     /// AppleScript fallback players.
@@ -300,12 +307,13 @@ final class MediaService: ObservableObject {
         updatePill()
     }
 
+    /// One-shot adapter call, e.g. ["send", "2"] or ["seek", "<µs>"].
     /// MediaRemote command ids: 2 toggle, 4 next, 5 previous.
-    private func sendAdapterCommand(_ id: Int) {
+    private func runAdapter(_ args: [String]) {
         guard let paths = Self.adapterPaths() else { return }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
-        process.arguments = [paths.script, paths.framework, "send", "\(id)"]
+        process.arguments = [paths.script, paths.framework] + args
         process.standardOutput = Pipe()
         process.standardError = Pipe()
         try? process.run()
@@ -328,17 +336,37 @@ final class MediaService: ObservableObject {
     }
 
     func playPause() {
-        selectionIsSystemSource ? sendAdapterCommand(2) : transport("playpause")
+        selectionIsSystemSource ? runAdapter(["send", "2"]) : transport("playpause")
         haptic()
     }
 
     func next() {
-        selectionIsSystemSource ? sendAdapterCommand(4) : transport("next track")
+        selectionIsSystemSource ? runAdapter(["send", "4"]) : transport("next track")
         haptic()
     }
 
     func previous() {
-        selectionIsSystemSource ? sendAdapterCommand(5) : transport("previous track")
+        selectionIsSystemSource ? runAdapter(["send", "5"]) : transport("previous track")
+        haptic()
+    }
+
+    func seek(to seconds: Double) {
+        guard var np = nowPlaying, np.duration > 0 else { return }
+        let target = min(max(seconds, 0), np.duration)
+        if selectionIsSystemSource {
+            runAdapter(["seek", "\(Int(target * 1_000_000))"])
+            // Patch local state so the next poll's publishSystemState()
+            // doesn't snap the bar back before the stream diff arrives.
+            systemState["elapsedTime"] = target
+            systemState["timestamp"] = Self.isoParser.string(from: Date())
+        } else if let player = Player.from(bundleID: np.bundleID) {
+            runScript("tell application \"\(player.rawValue)\" to set player position to \(target)")
+        } else {
+            return
+        }
+        np.position = target
+        np.fetchedAt = Date()
+        nowPlaying = np
         haptic()
     }
 

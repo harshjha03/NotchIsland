@@ -50,7 +50,7 @@ if [ -n "$SIGN_ID" ]; then
 else
   # Local dev cert (stable TCC identity across builds), ad-hoc fallback —
   # same helper as run-app.sh so the identities can never drift apart.
-  . "$(dirname "$0")/lib-sign.sh"
+  . Scripts/lib-sign.sh  # cwd is Source/ after the cd above
   sign_app "$APP"
 fi
 

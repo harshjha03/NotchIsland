@@ -32,7 +32,7 @@ cp -R "$FRAMEWORK" "$APP/Contents/Resources/"
 cp Assets/AppIcon.icns "$APP/Contents/Resources/"
 # Stable signing identity (shared with package.sh): ad-hoc signatures change
 # per build, invalidating TCC grants on every rebuild.
-. "$(dirname "$0")/lib-sign.sh"
+. Scripts/lib-sign.sh  # cwd is Source/ after the cd above
 sign_app "$APP"
 
 pkill -x NotchIsland 2>/dev/null || true
