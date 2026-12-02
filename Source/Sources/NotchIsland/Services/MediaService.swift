@@ -1,4 +1,5 @@
 import AppKit
+import IOKit
 
 /// Now-playing + transport.
 ///
@@ -82,6 +83,10 @@ final class MediaService: ObservableObject {
     /// browser ⇄ Music ⇄ Spotify.
     private var systemInfo: NowPlaying?
     private var scriptInfos: [NowPlaying] = []
+    /// Every MediaRemote client (adapter `players`), so a browser that
+    /// isn't the system now-playing app still gets a dot. Lowest priority.
+    private var playerInfos: [NowPlaying] = []
+    private var playersInflight = false
 
     // MARK: AppleScript state
 
@@ -123,6 +128,7 @@ final class MediaService: ObservableObject {
         systemState = [:]
         systemInfo = nil
         scriptInfos = []
+        playerInfos = []
         selectedBundleID = nil
         nowPlaying = nil
         pill = nil
@@ -262,6 +268,9 @@ final class MediaService: ObservableObject {
             duration: duration,
             artwork: systemArtwork
         )
+        // Keep it for when this app drops out of the system slot and only
+        // the art-less `players` entry remains.
+        if let info = systemInfo, let art = systemArtwork { artworkCache[cacheKey(info)] = art }
         recompute()
     }
 
@@ -270,7 +279,9 @@ final class MediaService: ObservableObject {
     private func recompute() {
         var infos: [NowPlaying] = []
         if let systemInfo { infos.append(systemInfo) }
-        infos += scriptInfos.filter { $0.bundleID != systemInfo?.bundleID }
+        for info in scriptInfos + playerInfos where !infos.contains(where: { $0.bundleID == info.bundleID }) {
+            infos.append(info)
+        }
 
         // Track-change gap: skipping makes a player report no track for a
         // fraction of a second. Don't wipe the card (it would flash the
@@ -309,11 +320,12 @@ final class MediaService: ObservableObject {
 
     /// One-shot adapter call, e.g. ["send", "2"] or ["seek", "<µs>"].
     /// MediaRemote command ids: 2 toggle, 4 next, 5 previous.
-    private func runAdapter(_ args: [String]) {
+    private func runAdapter(_ args: [String], env: [String: String] = [:]) {
         guard let paths = Self.adapterPaths() else { return }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
         process.arguments = [paths.script, paths.framework] + args
+        process.environment = ProcessInfo.processInfo.environment.merging(env) { $1 }
         process.standardOutput = Pipe()
         process.standardError = Pipe()
         try? process.run()
@@ -336,17 +348,20 @@ final class MediaService: ObservableObject {
     }
 
     func playPause() {
-        selectionIsSystemSource ? runAdapter(["send", "2"]) : transport("playpause")
+        // Pin the card to this app: after a pause the system now-playing
+        // slot (and so `best`) can hop to another player.
+        selectedBundleID = nowPlaying?.bundleID
+        transport("playpause", id: 2)
         haptic()
     }
 
     func next() {
-        selectionIsSystemSource ? runAdapter(["send", "4"]) : transport("next track")
+        transport("next track", id: 4)
         haptic()
     }
 
     func previous() {
-        selectionIsSystemSource ? runAdapter(["send", "5"]) : transport("previous track")
+        transport("previous track", id: 5)
         haptic()
     }
 
@@ -361,6 +376,9 @@ final class MediaService: ObservableObject {
             systemState["timestamp"] = Self.isoParser.string(from: Date())
         } else if let player = Player.from(bundleID: np.bundleID) {
             runScript("tell application \"\(player.rawValue)\" to set player position to \(target)")
+        } else if systemActive {
+            // 24 = SeekToPlaybackPosition, position passed via env.
+            runAdapter(["send-to", np.bundleID, "24"], env: ["NOTCH_POSITION": "\(target)"])
         } else {
             return
         }
@@ -370,9 +388,9 @@ final class MediaService: ObservableObject {
         haptic()
     }
 
-    /// Two-finger swipes over the media card: horizontal skips tracks,
-    /// vertical flips between players (fallback mode only — the system
-    /// backend has a single source).
+    /// Two-finger swipes over the media card: horizontal flips between
+    /// players (fallback mode only — the system backend has a single
+    /// source), vertical skips tracks.
     func handleScroll(deltaX: CGFloat, deltaY: CGFloat) {
         guard swipeArmed, nowPlaying != nil else { return }
         let now = Date.timeIntervalSinceReferenceDate
@@ -384,10 +402,10 @@ final class MediaService: ObservableObject {
         swipeAccumX += deltaX
         swipeAccumY += deltaY
         if abs(swipeAccumX) >= 40, abs(swipeAccumX) > abs(swipeAccumY) {
-            swipeAccumX < 0 ? next() : previous()
+            cyclePlayer(by: swipeAccumX < 0 ? 1 : -1)
             resetSwipe(at: now)
         } else if abs(swipeAccumY) >= 40 {
-            cyclePlayer()
+            swipeAccumY < 0 ? next() : previous()
             resetSwipe(at: now)
         }
     }
@@ -398,11 +416,12 @@ final class MediaService: ObservableObject {
         lastSwipeAt = time
     }
 
-    func cyclePlayer() {
+    func cyclePlayer(by step: Int = 1) {
         guard available.count > 1, let current = nowPlaying?.bundleID,
               let index = available.firstIndex(where: { $0.bundleID == current })
         else { return }
-        select(bundleID: available[(index + 1) % available.count].bundleID)
+        let n = available.count
+        select(bundleID: available[((index + step) % n + n) % n].bundleID)
     }
 
     func select(bundleID: String) {
@@ -448,9 +467,52 @@ final class MediaService: ObservableObject {
         }
         scriptInfos = infos
         if systemActive {
+            pollPlayers()
             publishSystemState()  // refresh position estimate + recompute
         } else {
             recompute()
+        }
+    }
+
+    /// Off the main thread: spawns perl (~100 ms). Results land on the
+    /// next recompute. ponytail: polled with the 1.5 s timer only while
+    /// expanded (the dots are the only consumer); no artwork — the per-player
+    /// info doesn't carry it, so non-system browsers show the app icon.
+    private func pollPlayers() {
+        guard !playersInflight, let paths = Self.adapterPaths() else { return }
+        playersInflight = true
+        Task.detached {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+            process.arguments = [paths.script, paths.framework, "players"]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = Pipe()
+            try? process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            let entries = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] ?? []
+            let infos = entries.compactMap { e -> NowPlaying? in
+                guard let bundle = e["bundleIdentifier"] as? String,
+                      let title = e["title"] as? String else { return nil }
+                let playing = (e["playing"] as? NSNumber)?.boolValue ?? false
+                let duration = (e["duration"] as? NSNumber)?.doubleValue ?? 0
+                var position = (e["elapsedTime"] as? NSNumber)?.doubleValue ?? 0
+                if playing, let stamp = (e["timestamp"] as? NSNumber)?.doubleValue {
+                    position += Date().timeIntervalSince1970 - stamp
+                }
+                return NowPlaying(bundleID: bundle, title: title,
+                                  artist: e["artist"] as? String ?? "", isPlaying: playing,
+                                  position: duration > 0 ? min(position, duration) : position,
+                                  duration: duration)
+            }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.playersInflight = false
+                guard self.enabled else { return }
+                self.playerInfos = infos
+                self.recompute()
+            }
         }
     }
 
@@ -585,9 +647,19 @@ final class MediaService: ObservableObject {
         return nil
     }
 
-    private func transport(_ command: String) {
-        guard let bundleID = nowPlaying?.bundleID,
-              let player = Player.from(bundleID: bundleID) else { return }
+    private func transport(_ command: String, id: Int) {
+        guard let bundleID = nowPlaying?.bundleID else { return }
+        // Adapter alive: always address the app by bundle id. A plain `send`
+        // goes to whatever is system now-playing at that instant, which
+        // after a pause may already be a different app.
+        if systemActive {
+            runAdapter(["send-to", bundleID, "\(id)"])
+            Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { _ in
+                MainActor.assumeIsolated { [weak self] in self?.pollPlayers() }
+            }
+            return
+        }
+        guard let player = Player.from(bundleID: bundleID) else { return }
         runScript("tell application \"\(player.rawValue)\" to \(command)")
         // Don't poll immediately — that reads the mid-skip gap (empty track)
         // and makes the card stutter. Refresh after the player has resolved
@@ -620,8 +692,41 @@ final class MediaService: ObservableObject {
     }
 
     private func haptic() {
+        if Self.actuate() { return }
         // .now, not .default — deferred haptics get silently dropped when
         // triggered from inside an active scroll gesture.
         NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+    }
+
+    /// Stronger click straight from the Force Touch actuator (the public
+    /// NSHapticFeedbackManager has no intensity). PRIVATE API
+    /// (MultitouchSupport, as used by HapticKey); false → caller falls back.
+    /// ponytail: built-in trackpad only (first AppleMultitouchDevice);
+    /// actuation 6 = strongest preset, try 3–5 if it's too much.
+    private static let actuator: UnsafeMutableRawPointer? = {
+        typealias Create = @convention(c) (UInt64) -> Unmanaged<AnyObject>?
+        typealias Open = @convention(c) (UnsafeMutableRawPointer) -> Int32
+        guard let lib = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_NOW),
+              let createSym = dlsym(lib, "MTActuatorCreateFromDeviceID"),
+              let openSym = dlsym(lib, "MTActuatorOpen")
+        else { return nil }
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleMultitouchDevice"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        guard let id = (IORegistryEntryCreateCFProperty(service, "Multitouch ID" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? NSNumber)?.uint64Value,
+              let ref = unsafeBitCast(createSym, to: Create.self)(id)
+        else { return nil }
+        let ptr = ref.toOpaque()  // retained for app lifetime
+        return unsafeBitCast(openSym, to: Open.self)(ptr) == 0 ? ptr : nil
+    }()
+
+    private static func actuate() -> Bool {
+        typealias Actuate = @convention(c) (UnsafeMutableRawPointer, Int32, UInt32, Float, Float) -> Int32
+        guard let actuator,
+              let lib = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_NOW),
+              let sym = dlsym(lib, "MTActuatorActuate")
+        else { return false }
+        return unsafeBitCast(sym, to: Actuate.self)(actuator, 6, 0, 0, 0) == 0
     }
 }

@@ -66,8 +66,8 @@ final class IslandPanel: NSPanel {
         )
         container.onHoverChange = { viewModel.isExpanded = $0 }
         container.isPinned = { [weak viewModel] in viewModel?.isPinned ?? false }
-        // Two-finger swipes inside the open island: horizontal skips tracks,
-        // vertical switches which player the media card controls.
+        // Two-finger swipes inside the open island: horizontal switches which
+        // player the media card controls, vertical skips tracks.
         container.onScroll = { [weak viewModel] deltaX, deltaY in
             guard let viewModel, viewModel.isExpanded else { return }
             viewModel.media.handleScroll(deltaX: deltaX, deltaY: deltaY)
@@ -131,7 +131,9 @@ final class IslandPanel: NSPanel {
             // view swallows the event). Scoped to this panel only.
             scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
                 MainActor.assumeIsolated {
-                    if let self, event.window === self.window {
+                    // Skip momentum (fingers already lifted): the swipe must
+                    // trigger while touching, or the trackpad haptic is lost.
+                    if let self, event.window === self.window, event.momentumPhase.isEmpty {
                         self.onScroll?(event.scrollingDeltaX, event.scrollingDeltaY)
                     }
                 }

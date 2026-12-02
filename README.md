@@ -37,13 +37,22 @@ when the menu bar has room to show it).
 
 ## Current features
 
+![Media card](Source/Assets/docs/island-media-card.png)
+
 - Black island merged with the notch; floating capsule on non-notched displays.
+- **Liquid Glass** — the open island is clear macOS glass (system
+  `NSGlassEffectView` on macOS 26+, frosted blur on older macOS) with
+  glass-bubble cards and buttons in your macOS accent color.
 - Hover the notch to expand (0.15s dwell filters accidental pass-throughs);
   spring-animated. Drag a file toward the notch to expand and drop it.
-- **Media (system-wide)** — opt-in (Settings → Media). Now-playing card with
-  artwork, transport, progress; live pill with equalizer while collapsed;
-  two-finger swipes over the media card: horizontal skips, vertical switches
-  player (fallback mode). Primary source is the **vendored MediaRemote
+- **Media (system-wide)** — opt-in (Settings → Media). One UI–style card:
+  full-cover artwork with a color tint sampled from it, title/artist,
+  round transport buttons and an animated "hills" seek bar you can **drag
+  to seek**. Live pill with equalizer while collapsed.
+  **Several players at once** (e.g. a browser video + Spotify): each gets a
+  dot; click a dot or **two-finger swipe left/right** to switch, swipe
+  up/down to skip tracks — with a firm trackpad haptic click. Controls always
+  go to the app shown on the card. Primary source is the **vendored MediaRemote
   adapter** (`Source/Vendor/mediaremote-adapter`, MIT): it runs inside Apple-signed
   `/usr/bin/perl` to pass the MediaRemote entitlement gate, so it sees ANY
   player — browsers, VLC, Music, Spotify — with no permission prompt.
@@ -57,8 +66,8 @@ when the menu bar has room to show it).
 - **Camera mirror** — click the Mirror circle for a live mirrored preview;
   click again to stop (session fully torn down).
 - **Devices** — control-center-style list in the center card: audio outputs
-  (built-in + Bluetooth); click one to route sound there, checkmark marks
-  the current output. Connected Bluetooth devices show battery % when the
+  (built-in + Bluetooth); click one to route sound there, the highlighted
+  row is the current output. Connected Bluetooth devices show battery % when the
   device reports it (AirPods show L/R). Zero-permission (CoreAudio +
   `system_profiler`); battery appears ~a second after opening.
 - **Volume HUD** — the collapsed island widens briefly showing level/mute on
@@ -179,6 +188,9 @@ with a Developer ID.
 
 ## Troubleshooting
 
+- **A playing app missing from the media dots** — list what MediaRemote sees
+  per app:
+  `perl Source/Vendor/mediaremote-adapter/bin/mediaremote-adapter.pl Source/Vendor/mediaremote-adapter/build/MediaRemoteAdapter.framework players`
 - **Media card empty** — check the adapter:
   `perl Source/Vendor/mediaremote-adapter/bin/mediaremote-adapter.pl Source/Vendor/mediaremote-adapter/build/MediaRemoteAdapter.framework get`
   If it errors, Apple likely changed MediaRemote; update the vendored

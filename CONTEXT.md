@@ -26,7 +26,7 @@ alternative to paid apps like NotchNook.
 
 | Use case | Flow |
 |---|---|
-| **Glance & control music** — from ANY app incl. YouTube in a browser | Playing → collapsed pill (artwork + equalizer) beside the notch. Hover → media card, tinted with the blurred album art: artwork, title/artist, play/pause/skip, and a One UI–style seek bar (animated hills on the played part, in a color sampled from the artwork). Drag the bar to seek. Two-finger swipe on the card: horizontal = skip, vertical = switch between Music/Spotify/browser source. Click artwork → opens the source app. |
+| **Glance & control music** — from ANY app incl. YouTube in a browser | Playing → collapsed pill (artwork + equalizer) beside the notch. Hover → media card, tinted with the blurred album art: artwork, title/artist, play/pause/skip, and a One UI–style seek bar (animated hills on the played part, in a color sampled from the artwork). Drag the bar to seek. Two-finger swipe on the card: horizontal = switch between Music/Spotify/browser source, vertical = skip. Click artwork → opens the source app. |
 | **Watch a video while working, across desktops** | Hit the browser's own PiP button on any tab's video → the island auto-grabs that floating window within ~3s and mirrors it in the PiP tab. Pin (📌) keeps it open while you work; it survives Space switches (the browser renders its PiP window everywhere). |
 | **Keep a video call visible** | Start a FaceTime/WhatsApp/Zoom video call → the call window auto-mirrors into the PiP tab. Audio call → a call pill at the notch (app icon + live timer) and a call card with a manual "Mirror call window" button. |
 | **AirDrop in one gesture** | Drag a file at the notch → island opens on the Tray tab → drop → tap the file to AirDrop it (or "AirDrop all"). Files also drag back OUT to Finder/any app to copy them. |
@@ -59,11 +59,11 @@ alternative to paid apps like NotchNook.
    artwork + equalizer beside the notch.
 3. Open the island → the media card shows the track, tinted with the
    album art.
-4. Play/pause/skip with the buttons, or two-finger swipe left/right to skip.
+4. Play/pause/skip with the buttons, or two-finger swipe up/down to skip.
 5. **Seek:** press anywhere on the seek bar and drag → the thumb grows, the
    hills flatten, the time label follows → release to jump there. Live
    streams (no duration) show a flat bar that can't be dragged.
-6. Several sources? Click a dot (or two-finger swipe up/down) to switch;
+6. Several sources? Click a dot (or two-finger swipe left/right) to switch;
    first control of Music/Spotify triggers an Automation prompt.
 
 **F4 — Video in PiP**
@@ -235,7 +235,7 @@ slightly-lighter cards so the black frame reads as bezel.
 
 **Merge logic (`recompute`)**: `available` = system source + Music/Spotify
 entries (dedupe by bundle id, system wins). Selection: user's sticky pick
-(vertical swipe / dots) → else whoever is playing → else first. Transport
+(horizontal swipe / dots) → else whoever is playing → else first. Transport
 routes to the adapter only when the selection IS the system source, else
 AppleScript. A 2s grace timer holds the last track through skip gaps so the
 card never flashes the stats fallback; AppleScript transport refreshes at

@@ -536,7 +536,7 @@ private struct MediaWidget: View {
                     Spacer(minLength: 0)
                     if media.available.count > 1 {
                         // Player switcher: click a dot (or two-finger swipe
-                        // up/down) to control the other app.
+                        // left/right) to control the other app.
                         HStack(spacing: 5) {
                             ForEach(media.available, id: \.bundleID) { info in
                                 Circle()
