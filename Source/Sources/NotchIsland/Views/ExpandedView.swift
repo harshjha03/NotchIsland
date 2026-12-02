@@ -28,6 +28,9 @@ struct ExpandedView: View {
     var notchHeight: CGFloat
     var notchWidth: CGFloat
 
+    /// Island accent (exposed to subviews as `.tint`): the macOS accent.
+    private var accent: Color { Color(nsColor: .controlAccentColor) }
+
     @AppStorage(WidgetKey.battery) private var showBattery = true
     @AppStorage(WidgetKey.stats) private var showStats = true
     @AppStorage(WidgetKey.mirror) private var showMirror = true
@@ -43,13 +46,17 @@ struct ExpandedView: View {
     var body: some View {
         VStack(spacing: 6) {
             HStack(spacing: 0) {
-                // Left wing: tabs.
-                HStack(spacing: 6) {
-                    TabPill(title: "Island", systemImage: "sparkles", selected: tab == .island) { tab = .island }
-                    TabPill(title: "Tray", systemImage: "tray.fill", selected: tab == .tray) { tab = .tray }
-                    if showClipboard {
-                        TabPill(title: "Clips", systemImage: "doc.on.clipboard", selected: tab == .clips) { tab = .clips }
+                // Left wing: tabs in one segmented glass container.
+                HStack(spacing: 0) {
+                    HStack(spacing: 2) {
+                        TabPill(title: "Island", systemImage: "sparkles", selected: tab == .island) { tab = .island }
+                        TabPill(title: "Tray", systemImage: "tray.fill", selected: tab == .tray) { tab = .tray }
+                        if showClipboard {
+                            TabPill(title: "Clips", systemImage: "doc.on.clipboard", selected: tab == .clips) { tab = .clips }
+                        }
                     }
+                    .padding(2)
+                    .glass(radius: 13, fill: 0.06, rim: 0.1)
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity)
@@ -57,9 +64,12 @@ struct ExpandedView: View {
                 Color.clear.frame(width: notchWidth)
                 // Right wing: the PiP/call tab pill hugs the notch (left-
                 // aligned), weather next, gear at the edge.
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     if showPiP {
                         TabPill(title: "PiP", systemImage: "video.fill", selected: tab == .pip) { tab = .pip }
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 2)
+                            .glass(radius: 13, fill: 0.06, rim: 0.1)
                     }
                     if showWeather {
                         WeatherChip(weather: viewModel.weather)
@@ -69,22 +79,27 @@ struct ExpandedView: View {
                         (NSApp.delegate as? AppDelegate)?.openSettings()
                     } label: {
                         Image(systemName: "gearshape.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.62))
+                            .frame(width: 22, height: 22)
+                            .glass(radius: 11)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                 }
+                .padding(.leading, 10)
                 .frame(maxWidth: .infinity)
             }
-            .frame(height: max(notchHeight - 8, 20))
-            .padding(.horizontal, 14)
-            .padding(.top, 4)
+            .frame(height: max(notchHeight - 6, 26))
+            .padding(.horizontal, 10)
+            .padding(.top, 3)
 
             Group {
                 switch tab {
                 case .island:
-                    HStack(spacing: 10) {
-                        Card {
+                    HStack(spacing: 8) {
+                        // Media card is frozen (user request): old radius + surface.
+                        Card(padding: 12, radius: 18, liquid: false) {
                             LeftCardContent(
                                 viewModel: viewModel,
                                 showBattery: showBattery,
@@ -98,7 +113,7 @@ struct ExpandedView: View {
                                 Text("Devices disabled").font(.system(size: 11)).foregroundStyle(.secondary)
                             }
                         }
-                        .frame(width: 170)
+                        .frame(width: 196)
                         if showMirror {
                             MirrorWidget(camera: viewModel.camera)
                         }
@@ -117,8 +132,8 @@ struct ExpandedView: View {
                     }
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 12)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
         }
         .onAppear { if showWeather { viewModel.weather.refreshIfStale() } }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -147,6 +162,8 @@ struct ExpandedView: View {
             if !on, tab == .clips { tab = .island }
         }
         .foregroundStyle(.white)
+        .tint(accent)
+        .animation(.easeInOut(duration: 0.5), value: accent)
         .environment(\.colorScheme, .dark)
     }
 }
@@ -166,14 +183,14 @@ private struct PiPTabWidget: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             if !pip.isActive, let call = calls.activeCall {
                 // Active call, nothing mirrored yet (audio calls never
                 // auto-mirror — there's no video to show).
-                VStack(spacing: 5) {
+                VStack(spacing: 6) {
                     AppIconImage(bundleID: call.bundleID, fallbackSymbol: "phone.fill")
                         .frame(width: 34, height: 34)
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Image(systemName: call.hasVideo ? "video.fill" : "mic.fill")
                             .font(.system(size: 10))
                             .foregroundStyle(.green)
@@ -181,19 +198,25 @@ private struct PiPTabWidget: View {
                             .font(.system(size: 11, weight: .semibold))
                         TimelineView(.periodic(from: .now, by: 1)) { context in
                             Text(TimeFormat.mmss(context.date.timeIntervalSince(call.started)))
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.secondary)
+                                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.62))
                         }
                     }
-                    Button("Mirror call window") { pip.mirrorApp(bundleID: call.bundleID, userInitiated: true) }
-                        .font(.system(size: 10, weight: .semibold))
+                    Button { pip.mirrorApp(bundleID: call.bundleID, userInitiated: true) } label: {
+                        GlassChipLabel(text: "Mirror call window")
+                    }
+                    .buttonStyle(.plain)
                 }
                 .frame(maxWidth: .infinity)
             } else if pip.isActive {
                 PiPLayerView(layer: pip.layer)
                     .aspectRatio(pip.aspect, contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(.white.opacity(0.2), lineWidth: 0.5)
+                    )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
             } else if pip.accessDenied {
                 VStack(spacing: 6) {
                     Image(systemName: "lock.shield").font(.system(size: 18))
@@ -209,16 +232,18 @@ private struct PiPTabWidget: View {
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity)
             } else {
-                VStack(spacing: 4) {
+                VStack(spacing: 6) {
                     Image(systemName: "pip.enter").font(.system(size: 20))
                     Text("Mirror any window here —\nvideo calls, players, anything.")
-                        .font(.system(size: 10))
+                        .font(.system(size: 11))
+                        .lineSpacing(1.5)
                         .multilineTextAlignment(.center)
                 }
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.white.opacity(0.62))
                 .frame(maxWidth: .infinity)
             }
-            VStack(spacing: 6) {
+            VStack(spacing: 4) {
+                Spacer(minLength: 0)
                 Menu {
                     if pip.choices.isEmpty {
                         Text(pip.accessDenied ? "No access" : "No call or video window")
@@ -227,25 +252,35 @@ private struct PiPTabWidget: View {
                         Button(choice.label) { pip.select(choice.id) }
                     }
                 } label: {
-                    controlLabel(
-                        icon: pip.isActive ? "arrow.triangle.2.circlepath" : "macwindow.badge.plus",
-                        label: pip.isActive ? "Change" : "Pick",
-                        tint: .white
-                    )
+                    VStack(spacing: 3) {
+                        Image(systemName: pip.isActive ? "arrow.triangle.2.circlepath" : "macwindow.badge.plus")
+                            .font(.system(size: 13))
+                        Text(pip.isActive ? "Change" : "Pick").font(.system(size: 9, weight: .semibold))
+                    }
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
+                // The borderless menu style strips label backgrounds, so the
+                // glass tile goes on the Menu itself.
+                .frame(maxWidth: .infinity)
+                .frame(height: 40)
+                .glass(radius: 20)
+                .contentShape(RoundedRectangle(cornerRadius: 20))
                 ControlButton(
                     icon: viewModel.isPinned ? "pin.fill" : "pin",
                     label: viewModel.isPinned ? "Pinned" : "Pin",
-                    tint: viewModel.isPinned ? .yellow : .white
+                    tint: .white,  // filled tiles use the island accent
+                    filled: viewModel.isPinned
                 ) { viewModel.isPinned.toggle() }
                 if pip.isActive {
-                    ControlButton(icon: "xmark", label: "Stop", tint: .red) { pip.stop(userInitiated: true) }
+                    ControlButton(
+                        icon: "xmark", label: "Stop",
+                        tint: Color(red: 1, green: 0x69 / 255, blue: 0x61 / 255)
+                    ) { pip.stop(userInitiated: true) }
                 }
                 Spacer(minLength: 0)
             }
-            .frame(width: 62)
+            .frame(width: 64)
         }
         // Keep the switcher list fresh while the tab is visible (calls end,
         // PiP windows close). First refresh triggers the one-time Screen
@@ -258,19 +293,16 @@ private struct PiPTabWidget: View {
         }
     }
 
-    private func controlLabel(icon: String, label: String, tint: Color) -> some View {
-        ControlTile(icon: icon, label: label, tint: tint)
-    }
-
     private struct ControlButton: View {
         var icon: String
         var label: String
         var tint: Color
+        var filled = false
         var action: () -> Void
 
         var body: some View {
             Button(action: action) {
-                ControlTile(icon: icon, label: label, tint: tint)
+                ControlTile(icon: icon, label: label, tint: tint, filled: filled)
             }
             .buttonStyle(.plain)
         }
@@ -315,10 +347,9 @@ private struct WeatherChip: View {
                 Text("\(Int((fahrenheit ? temp * 9 / 5 + 32 : temp).rounded()))°")
             }
             .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.white.opacity(0.85))
             .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(Color(white: 0.14)))
+            .frame(height: 22)
+            .glass(radius: 11)
             .contentShape(Capsule())
             .onTapGesture {
                 if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.weather") {
@@ -344,38 +375,95 @@ private struct TabPill: View {
     var body: some View {
         Button(action: action) {
             // Unselected pills collapse to icon-only so four tabs fit the
-            // wing beside the notch.
+            // wing beside the notch. Selected = white pill, accent text.
             HStack(spacing: 4) {
-                Image(systemName: systemImage)
+                Image(systemName: systemImage).font(.system(size: 11))
                 if selected { Text(title) }
             }
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(selected ? .white : .secondary)
-            .padding(.horizontal, selected ? 12 : 8)
-            .padding(.vertical, 5)
-                .background(
-                    Capsule().fill(selected ? Color(white: 0.16) : .clear)
-                )
-                .overlay(
-                    Capsule().strokeBorder(Color.white.opacity(selected ? 0.25 : 0), lineWidth: 1)
-                )
-                // Unselected pills have a clear background, which SwiftUI
-                // excludes from hit testing — make the whole capsule tappable.
-                .contentShape(Capsule())
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.white.opacity(0.62)))
+            .padding(.horizontal, selected ? 10 : 8)
+            .frame(height: 22)
+            .background(
+                Capsule()
+                    .fill(selected ? Color.white : .clear)
+                    .shadow(color: .black.opacity(selected ? 0.22 : 0), radius: 2, y: 1)
+            )
+            // Unselected pills have a clear background, which SwiftUI
+            // excludes from hit testing — make the whole capsule tappable.
+            .contentShape(Capsule())
+            .animation(.easeOut(duration: 0.2), value: selected)
         }
         .buttonStyle(.plain)
+        .fixedSize()  // the narrow right wing truncated "PiP" to "…"
     }
 }
 
-/// NotchNook-style dark card surface.
+/// Glass v2 card surface (sits on the island's frosted glass).
 private struct Card<Content: View>: View {
+    var padding: CGFloat = 8
+    /// Control Center-style bubble radius.
+    var radius: CGFloat = 26
+    /// false = the pre-Liquid-Glass flat surface (kept for the media card,
+    /// which must not change; its cover art paints over it anyway).
+    var liquid = true
     @ViewBuilder var content: Content
 
     var body: some View {
         content
-            .padding(10)
+            .padding(padding)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.07)))
+            .glass(radius: radius, fill: 0.07, rim: 0.38, hairline: 0.13, liquid: liquid)
+    }
+}
+
+extension View {
+    /// The one glass recipe. macOS 26+: system Liquid Glass (clear variant,
+    /// like Control Center's bubbles) + a luminous edge and a soft float
+    /// shadow. Older macOS / `liquid: false`: translucent white fill + top
+    /// rim + hairline. fill ≥ 0.9 means a solid white "active" tile.
+    @ViewBuilder
+    func glass(radius: CGFloat, fill: Double = 0.1, rim: Double = 0.32, hairline: Double = 0.1,
+               liquid: Bool = true) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if #available(macOS 26.0, *), liquid, fill < 0.9 {
+            self
+                .glassEffect(.clear, in: shape)
+                // 3D "inflated" bubble: light from above. Soft volume
+                // gradient, inner highlight along the top edge, inner shadow
+                // along the bottom edge — all masked inside the shape.
+                .overlay(
+                    ZStack {
+                        // Kept light so the bubble stays clear: shading lives
+                        // only at the edges, the middle is untouched glass.
+                        shape.stroke(Color.white.opacity(0.4), lineWidth: 4)
+                            .blur(radius: 3)
+                            .offset(y: 2)
+                        shape.stroke(Color.black.opacity(0.25), lineWidth: 6)
+                            .blur(radius: 5)
+                            .offset(y: -3)
+                    }
+                    .mask(shape)
+                    .allowsHitTesting(false)
+                )
+                .overlay(
+                    shape.strokeBorder(
+                        LinearGradient(colors: [.white.opacity(0.5), .white.opacity(0.08), .white.opacity(0.22)],
+                                       startPoint: .top, endPoint: .bottom),
+                        lineWidth: 0.75)
+                )
+                .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
+        } else {
+            background(shape.fill(.white.opacity(fill)))
+                .overlay(
+                    shape.strokeBorder(
+                        LinearGradient(
+                            stops: [.init(color: .white.opacity(rim), location: 0),
+                                    .init(color: .white.opacity(hairline), location: 0.35)],
+                            startPoint: .top, endPoint: .bottom),
+                        lineWidth: 0.5)
+                )
+        }
     }
 }
 
@@ -397,7 +485,7 @@ private struct LeftCardContent: View {
 
     var body: some View {
         if media.nowPlaying != nil {
-            MediaWidget(media: media)
+            MediaWidget(media: media, devices: viewModel.devices)
         } else {
             VStack(alignment: .leading, spacing: 5) {
                 if showBattery { BatteryWidget(battery: viewModel.battery) }
@@ -415,90 +503,106 @@ private struct LeftCardContent: View {
 
 private struct MediaWidget: View {
     @ObservedObject var media: MediaService
+    @ObservedObject var devices: DevicesService
+
+    /// One UI's "This phone" slot: where the sound is going.
+    private var outputName: String {
+        devices.outputs.first(where: \.isDefault)?.name ?? "This Mac"
+    }
+
+    /// One UI transport button: flat translucent disc.
+    private func roundButton(_ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(.white.opacity(0.15)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+    }
 
     var body: some View {
         if let np = media.nowPlaying {
-            HStack(spacing: 10) {
-                if media.available.count > 1 {
-                    // Vertical player switcher: click a dot (or two-finger
-                    // swipe up/down) to control the other app.
-                    VStack(spacing: 5) {
-                        ForEach(media.available, id: \.bundleID) { info in
-                            Circle()
-                                .fill(info.bundleID == np.bundleID ? .white : Color(white: 0.35))
-                                .frame(width: 5, height: 5)
-                                .contentShape(Circle().inset(by: -4))
-                                .onTapGesture { media.select(bundleID: info.bundleID) }
+            // Samsung One UI media card: output device + output icon on top,
+            // centered "app · Title • Artist", seek bar, then round transport
+            // buttons — all on the color-washed cover art.
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    Text(outputName)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if media.available.count > 1 {
+                        // Player switcher: click a dot (or two-finger swipe
+                        // up/down) to control the other app.
+                        HStack(spacing: 5) {
+                            ForEach(media.available, id: \.bundleID) { info in
+                                Circle()
+                                    .fill(info.bundleID == np.bundleID ? .white : .white.opacity(0.35))
+                                    .frame(width: 5, height: 5)
+                                    .contentShape(Circle().inset(by: -4))
+                                    .onTapGesture { media.select(bundleID: info.bundleID) }
+                            }
                         }
                     }
+                    Image(systemName: "airplayaudio")
+                        .font(.system(size: 13, weight: .semibold))
                 }
-                Group {
-                    if let artwork = np.artwork {
-                        Image(nsImage: artwork).resizable().scaledToFill()
-                    } else {
-                        Image(systemName: "music.note")
-                            .font(.system(size: 22))
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(Color(white: 0.14))
-                    }
+                Spacer(minLength: 2)
+                HStack(spacing: 5) {
+                    AppIconImage(bundleID: np.bundleID)
+                        .frame(width: 14, height: 14)
+                    Text(np.artist.isEmpty ? np.title : "\(np.title)  •  \(np.artist)")
+                        .font(.system(size: 13, weight: .bold))
+                        .lineLimit(1)
                 }
-                .frame(width: 76, height: 76)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                // One UI: artwork shrinks a touch while paused.
-                .scaleEffect(np.isPlaying ? 1 : 0.88)
-                .animation(.spring(duration: 0.4, bounce: 0.3), value: np.isPlaying)
+                .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture { media.openPlayer() }
                 .help("Open player")
-                .overlay(alignment: .bottomTrailing) {
-                    AppIconImage(bundleID: np.bundleID)
-                        .frame(width: 24, height: 24)
-                        .offset(x: 6, y: 6)
+                Spacer(minLength: 2)
+                WaveSeekBar(np: np, accent: np.artwork?.accentColor ?? .white) { media.seek(to: $0) }
+                Spacer(minLength: 2)
+                HStack(spacing: 14) {
+                    roundButton("backward.end.fill") { media.previous() }
+                    roundButton(np.isPlaying ? "pause.fill" : "play.fill") { media.playPause() }
+                    roundButton("forward.end.fill") { media.next() }
                 }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(np.title)
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)  // fixed-height card; 2 lines + seek bar overflowed it
-                    Text(np.artist)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    HStack(spacing: 16) {
-                        Button { media.previous() } label: { Image(systemName: "backward.fill") }
-                        Button { media.playPause() } label: {
-                            Image(systemName: np.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 14))
-                        }
-                        Button { media.next() } label: { Image(systemName: "forward.fill") }
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11))
-                    .padding(.top, 2)
-                    WaveSeekBar(np: np, accent: np.artwork?.accentColor ?? .white) { media.seek(to: $0) }
-                }
+                .frame(maxWidth: .infinity)
             }
-            // Fill the card's inner area exactly so the tint below matches the card.
+            // Fill the card's inner area exactly so the cover matches the card.
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            // One UI: card tinted by blurred artwork, crossfading per track.
-            // Color.clear fixes the size (a scaledToFill image reports its
-            // overflowing size, so clipping it directly leaks out of the card);
-            // padding(-10) then grows it over Card's inset.
+            // Cover art fills the card, darkened toward the bottom for the
+            // controls; crossfades per track. Color.clear fixes the size (a
+            // scaledToFill image reports its overflowing size, so clipping
+            // it directly leaks out of the card); padding(-12) then grows it
+            // over Card's inset.
             .background {
                 if let artwork = np.artwork {
                     Color.clear
                         .overlay {
+                            // Sharp art; the color wash below keeps the
+                            // controls readable.
                             Image(nsImage: artwork)
                                 .resizable()
                                 .scaledToFill()
-                                .blur(radius: 30, opaque: true)  // no faded/transparent edges
                         }
-                        .overlay(Color.black.opacity(0.35))
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                        .padding(-10)
-                        .opacity(0.6)
+                        // One UI wash: the art's own color, deep and mostly
+                        // opaque, so the art shows through faintly.
+                        .overlay(artwork.coverTint.opacity(0.72))
+                        .overlay(
+                            LinearGradient(
+                                colors: [.black.opacity(0.1), .clear, .black.opacity(0.25)],
+                                startPoint: .top, endPoint: .bottom)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .padding(-12)
+                        // Paused: art dims a little (replaces the old shrink).
+                        .saturation(np.isPlaying ? 1 : 0.5)
+                        .animation(.easeInOut(duration: 0.4), value: np.isPlaying)
                         .id(np.title)
                         .transition(.opacity)
                         .allowsHitTesting(false)
@@ -527,6 +631,12 @@ private struct WaveSeekBar: View {
     @State private var level: CGFloat = 0
 
     private var wavy: Bool { np.isPlaying && scrub == nil && np.duration > 0 }
+
+    /// One UI time style: "01:24" (zero-padded minutes).
+    private static func padded(_ seconds: Double) -> String {
+        let s = TimeFormat.mmss(seconds)
+        return s.count == 4 ? "0" + s : s
+    }
 
     private static let bar: CGFloat = 4
     private static let hillHeight: CGFloat = 16
@@ -585,12 +695,12 @@ private struct WaveSeekBar: View {
                 }
                 .frame(height: 25)  // 16pt hills + bar + thumb
                 HStack {
-                    Text(TimeFormat.mmss(scrub.map { $0 * np.duration } ?? position))
+                    Text(Self.padded(scrub.map { $0 * np.duration } ?? position))
                     Spacer()
-                    Text(TimeFormat.mmss(np.duration))
+                    Text(Self.padded(np.duration))
                 }
-                .font(.system(size: 8, design: .monospaced))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 9).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.6))
             }
         }
         .disabled(np.duration <= 0)  // live streams can't seek
@@ -643,6 +753,18 @@ private extension NSImage {
     /// ponytail: 1-px average, cheap enough to run per publish; switch to
     /// dominant-colour clustering if tints look muddy.
     var accentColor: Color? {
+        guard let (h, s, b) = averageHSB, s > 0.12 else { return nil }
+        return Color(hue: h, saturation: max(s, 0.65), brightness: max(b, 0.9))
+    }
+
+    /// One UI cover wash: a deep, muted version of the art's own color
+    /// (dark red for red art); neutral dark gray for greyscale art.
+    var coverTint: Color {
+        guard let (h, s, _) = averageHSB else { return .black }
+        return Color(hue: h, saturation: s > 0.12 ? min(max(s, 0.5), 0.75) : 0, brightness: 0.28)
+    }
+
+    private var averageHSB: (CGFloat, CGFloat, CGFloat)? {
         guard let cg = cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         var px = [UInt8](repeating: 0, count: 4)
         let drawn: Bool = px.withUnsafeMutableBytes { buf in
@@ -660,8 +782,7 @@ private extension NSImage {
                           blue: CGFloat(px[2]) / 255, alpha: 1)
         var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0
         rgb.getHue(&h, saturation: &s, brightness: &b, alpha: nil)
-        guard s > 0.12 else { return nil }
-        return Color(hue: h, saturation: max(s, 0.65), brightness: max(b, 0.9))
+        return (h, s, b)
     }
 }
 
@@ -720,26 +841,26 @@ private struct TrayWidget: View {
     var body: some View {
         Group {
             if tray.files.isEmpty {
-                VStack(spacing: 3) {
+                VStack(spacing: 6) {
                     Image(systemName: "tray.and.arrow.down")
-                        .font(.system(size: 16))
+                        .font(.system(size: 18))
                     Text("Drop files here — tap to AirDrop, drag out to copy")
-                        .font(.system(size: 10))
+                        .font(.system(size: 11))
                 }
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.white.opacity(0.62))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                VStack(spacing: 6) {
-                    HStack(spacing: 10) {
+                VStack(spacing: 8) {
+                    HStack(spacing: 12) {
                         ForEach(tray.files.suffix(6), id: \.self) { url in
-                            VStack(spacing: 1) {
+                            VStack(spacing: 2) {
                                 Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
                                     .resizable()
-                                    .frame(width: 30, height: 30)
+                                    .frame(width: 32, height: 32)
                                 Text(url.lastPathComponent)
-                                    .font(.system(size: 8))
+                                    .font(.system(size: 9))
                                     .lineLimit(1)
-                                    .frame(maxWidth: 48)
+                                    .frame(maxWidth: 96)
                             }
                             // Tap = AirDrop; drag out = copy to Finder / any
                             // app (drop wherever you want the file).
@@ -748,21 +869,22 @@ private struct TrayWidget: View {
                             .help("Tap to AirDrop · drag out to copy elsewhere")
                         }
                     }
-                    HStack(spacing: 12) {
-                        Button("AirDrop all") { tray.airDrop(tray.files) }
-                        Button("Clear") { tray.files.removeAll() }
+                    HStack(spacing: 6) {
+                        Button { tray.airDrop(tray.files) } label: { GlassChipLabel(text: "AirDrop all") }
+                        Button { tray.files.removeAll() } label: {
+                            GlassChipLabel(text: "Clear").foregroundStyle(.white.opacity(0.62))
+                        }
                     }
                     .buttonStyle(.plain)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
+            // Concentric with the 26pt card bubble (26 − 8 padding).
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(
-                    targeted ? Color.white : Color.white.opacity(0.15),
+                    targeted ? Color.white : Color.white.opacity(0.26),
                     style: StrokeStyle(lineWidth: 1, dash: [5])
                 )
         )
@@ -783,6 +905,7 @@ private struct TrayWidget: View {
 private struct ClipsWidget: View {
     @ObservedObject var clipboard: ClipboardService
     @State private var copiedID: ClipboardService.Clip.ID?
+    @State private var hoveredID: ClipboardService.Clip.ID?
 
     var body: some View {
         if clipboard.clips.isEmpty {
@@ -795,15 +918,16 @@ private struct ClipsWidget: View {
             .foregroundStyle(.secondary)
         } else {
             ScrollView {
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 4) {
                     ForEach(clipboard.clips) { clip in
-                        HStack(alignment: .top, spacing: 6) {
+                        HStack(alignment: .top, spacing: 8) {
                             // No .textSelection here — it swallows the tap;
                             // the whole card must copy on click.
                             switch clip.content {
                             case .text(let text):
                                 Text(text)
-                                    .font(.system(size: 10))
+                                    .font(.system(size: 11))
+                                    .lineSpacing(1.5)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             case .image(let thumbnail, _, _):
                                 Image(nsImage: thumbnail)
@@ -814,12 +938,16 @@ private struct ClipsWidget: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 4))
                             }
                             Image(systemName: copiedID == clip.id ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 9))
-                                .foregroundStyle(copiedID == clip.id ? .green : .secondary)
+                                .font(.system(size: 10, weight: copiedID == clip.id ? .bold : .regular))
+                                .foregroundStyle(copiedID == clip.id ? Color.green : .white.opacity(0.62))
+                                .padding(.top, 2)
                         }
-                        .padding(6)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color(white: 0.13)))
+                        .padding(.vertical, 7)
+                        .padding(.horizontal, 8)
+                        .glass(radius: 16, fill: hoveredID == clip.id ? 0.16 : 0.1)
+                        .brightness(hoveredID == clip.id ? 0.06 : 0)
                         .contentShape(Rectangle())
+                        .onHover { hoveredID = $0 ? clip.id : (hoveredID == clip.id ? nil : hoveredID) }
                         .onTapGesture {
                             clipboard.copyBack(clip)
                             copiedID = clip.id
@@ -839,23 +967,33 @@ private struct MirrorWidget: View {
     @ObservedObject var camera: CameraService
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
         ZStack {
             if camera.isRunning {
                 CameraPreview(session: camera.session)
+                    .overlay(alignment: .topTrailing) {
+                        // Live dot.
+                        Circle()
+                            .fill(Color.green)
+                            .frame(width: 6, height: 6)
+                            .shadow(color: .green, radius: 3)
+                            .padding(10)
+                    }
             } else {
-                VStack(spacing: 5) {
+                VStack(spacing: 6) {
                     Image(systemName: camera.denied ? "video.slash" : "web.camera")
-                        .font(.system(size: 26))
+                        .font(.system(size: 24))
                     Text(camera.denied ? "No access" : "Mirror")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 11, weight: .semibold))
                 }
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.white.opacity(0.62))
             }
         }
-        .frame(width: 112, height: 112)
-        .background(Circle().fill(Color(white: 0.07)))
-        .clipShape(Circle())
-        .contentShape(Circle())
+        .frame(width: 100)
+        .frame(maxHeight: .infinity)
+        .clipShape(shape)
+        .glass(radius: 26, fill: 0.07, rim: 0.38, hairline: 0.13)
+        .contentShape(shape)
         .onTapGesture { camera.toggle() }
         .onDisappear { camera.stop() }
     }
@@ -900,7 +1038,7 @@ private struct DevicesWidget: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 sectionLabel("SPEAKER")
                 ForEach(devices.outputs) { output in
                     row(output, icon: Self.icon(for: output)) { devices.selectOutput(output) }
@@ -913,70 +1051,76 @@ private struct DevicesWidget: View {
                 ForEach(devices.otherDevices) { device in
                     HStack(spacing: 5) {
                         Image(systemName: "wave.3.right")
-                            .font(.system(size: 9))
-                            .foregroundStyle(.tertiary)
-                        Text(device.name)
                             .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.white.opacity(0.5))
+                            .frame(width: 14)
+                        Text(device.name)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.62))
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         if !device.battery.isEmpty {
                             Text(device.battery)
-                                .font(.system(size: 8, design: .monospaced))
-                                .foregroundStyle(.secondary)
+                                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.62))
                         }
                     }
-                    .padding(.vertical, 3)
-                    .padding(.horizontal, 5)
+                    .frame(height: 20)
+                    .padding(.horizontal, 6)
                 }
             }
         }
+        .scrollIndicators(.never)
         .frame(maxWidth: .infinity)
         .onAppear { devices.refresh() }
     }
 
     private func sectionLabel(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 7, weight: .bold))
-            .foregroundStyle(.tertiary)
-            .padding(.horizontal, 5)
-            .padding(.top, 2)
+            .font(.system(size: 9, weight: .semibold))
+            .kerning(0.54)
+            .foregroundStyle(.white.opacity(0.5))
+            .frame(height: 11)
+            .padding(.horizontal, 6)
     }
 
+    /// Selected device = white icon disc with accent glyph + highlighted
+    /// row (replaces the green checkmark).
     private func row(
         _ device: DevicesService.Output, icon: String, action: @escaping () -> Void
     ) -> some View {
         HStack(spacing: 5) {
             Image(systemName: icon)
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(device.isDefault ? AnyShapeStyle(.tint) : AnyShapeStyle(.white.opacity(0.7)))
+                .frame(width: 16, height: 16)
+                .background(Circle().fill(device.isDefault ? .white : .white.opacity(0.12)))
+                .padding(.leading, -2)
             Text(device.name)
-                .font(.system(size: 10, weight: device.isDefault ? .semibold : .regular))
+                .font(.system(size: 11, weight: device.isDefault ? .semibold : .regular))
+                .kerning(-0.1)
                 .lineLimit(1)
             Spacer(minLength: 4)
             if let level = devices.battery[device.name] {
                 Text(level)
-                    .font(.system(size: 8, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.62))
             }
-            Image(systemName: "checkmark")
-                .font(.system(size: 8, weight: .bold))
-                .foregroundStyle(.green)
-                .opacity(device.isDefault ? 1 : 0)
         }
-        .padding(.vertical, 3)
-        .padding(.horizontal, 5)
+        .frame(height: 20)
+        .padding(.horizontal, 6)
         .background(
-            RoundedRectangle(cornerRadius: 5)
-                .fill(device.isDefault ? Color(white: 0.15) : .clear)
+            Capsule()
+                .fill(device.isDefault ? .white.opacity(0.14) : .clear)
         )
+        .animation(.easeOut(duration: 0.2), value: device.isDefault)
         .contentShape(Rectangle())
         .onTapGesture(perform: action)
         .help("Use \(device.name)")
     }
 
     private static func icon(for output: DevicesService.Output) -> String {
-        if output.isBluetooth { return "wave.3.right.circle.fill" }
+        if output.isBluetooth { return "wave.3.right" }
         // Apple wired buds report as "EarPods", third-party as "External
         // Headphones", USB headsets by product name.
         let earwear = ["headphone", "earphone", "earpod", "headset", "buds"]
@@ -994,16 +1138,33 @@ struct ControlTile: View {
     var icon: String
     var label: String
     var tint: Color
+    /// Active state (e.g. Pinned): solid white tile.
+    var filled = false
 
     var body: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: 3) {
             Image(systemName: icon).font(.system(size: 13))
-            Text(label).font(.system(size: 8, weight: .semibold))
+            Text(label).font(.system(size: 9, weight: .semibold))
         }
-        .foregroundStyle(tint)
+        .foregroundStyle(filled ? AnyShapeStyle(.tint) : AnyShapeStyle(tint))
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.14)))
+        .frame(height: 40)
+        .glass(radius: 20, fill: filled ? 1 : 0.1)  // pill bubble
+        .contentShape(RoundedRectangle(cornerRadius: 20))
+    }
+}
+
+/// Small glass pill button label (Tray actions, "Mirror call window").
+private struct GlassChipLabel: View {
+    var text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold))
+            .padding(.horizontal, 10)
+            .frame(height: 22)
+            .glass(radius: 11)
+            .contentShape(Capsule())
     }
 }
 
