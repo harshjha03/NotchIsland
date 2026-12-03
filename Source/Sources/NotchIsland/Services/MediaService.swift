@@ -87,6 +87,9 @@ final class MediaService: ObservableObject {
     /// isn't the system now-playing app still gets a dot. Lowest priority.
     private var playerInfos: [NowPlaying] = []
     private var playersInflight = false
+    /// Bundles playing at the last recompute; a NEW one starting drops the
+    /// play/pause pin so the card follows what you just started.
+    private var lastPlaying: Set<String> = []
 
     // MARK: AppleScript state
 
@@ -307,6 +310,12 @@ final class MediaService: ObservableObject {
         if let selected = selectedBundleID, !infos.contains(where: { $0.bundleID == selected }) {
             selectedBundleID = nil
         }
+        let playingNow = Set(infos.filter(\.isPlaying).map(\.bundleID))
+        if let selected = selectedBundleID,
+           playingNow.subtracting(lastPlaying).contains(where: { $0 != selected }) {
+            selectedBundleID = nil
+        }
+        lastPlaying = playingNow
         var best = selectedBundleID.flatMap { sel in infos.first { $0.bundleID == sel } }
             ?? infos.first(where: \.isPlaying)
             ?? infos.first
@@ -389,8 +398,7 @@ final class MediaService: ObservableObject {
     }
 
     /// Two-finger swipes over the media card: horizontal flips between
-    /// players (fallback mode only — the system backend has a single
-    /// source), vertical skips tracks.
+    /// players, vertical skips tracks.
     func handleScroll(deltaX: CGFloat, deltaY: CGFloat) {
         guard swipeArmed, nowPlaying != nil else { return }
         let now = Date.timeIntervalSinceReferenceDate
@@ -458,6 +466,9 @@ final class MediaService: ObservableObject {
         // but ONLY while the adapter is alive: in fallback mode AppleScript
         // is the sole source and must keep the pill live.
         if systemActive, isIslandExpanded?() == false {
+            // A playing non-system app can feed the pill; keep its entry
+            // fresh (so a closed tab drops out). Idle otherwise.
+            if playerInfos.contains(where: \.isPlaying) { pollPlayers() }
             publishSystemState()  // cheap position/pill refresh, no scripts
             return
         }
@@ -475,7 +486,8 @@ final class MediaService: ObservableObject {
     }
 
     /// Off the main thread: spawns perl (~100 ms). Results land on the
-    /// next recompute. ponytail: polled with the 1.5 s timer only while
+    /// next recompute. ponytail: polled with the 1.5 s timer while
+    /// expanded, or collapsed while one of its entries plays.
     /// expanded (the dots are the only consumer); no artwork — the per-player
     /// info doesn't carry it, so non-system browsers show the app icon.
     private func pollPlayers() {
@@ -649,17 +661,19 @@ final class MediaService: ObservableObject {
 
     private func transport(_ command: String, id: Int) {
         guard let bundleID = nowPlaying?.bundleID else { return }
-        // Adapter alive: always address the app by bundle id. A plain `send`
-        // goes to whatever is system now-playing at that instant, which
-        // after a pause may already be a different app.
-        if systemActive {
+        let player = Player.from(bundleID: bundleID)
+        // Adapter alive: address the app by bundle id (`send-to`). A plain
+        // `send` goes to whatever is system now-playing at that instant,
+        // which after a pause may already be a different app. Music/Spotify
+        // outside the system slot keep their direct AppleScript control.
+        if systemActive, player == nil || selectionIsSystemSource {
             runAdapter(["send-to", bundleID, "\(id)"])
             Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { _ in
                 MainActor.assumeIsolated { [weak self] in self?.pollPlayers() }
             }
             return
         }
-        guard let player = Player.from(bundleID: bundleID) else { return }
+        guard let player else { return }
         runScript("tell application \"\(player.rawValue)\" to \(command)")
         // Don't poll immediately — that reads the mid-skip gap (empty track)
         // and makes the card stutter. Refresh after the player has resolved
@@ -667,7 +681,7 @@ final class MediaService: ObservableObject {
         for delay in [0.35, 0.9] {
             Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { _ in
                 MainActor.assumeIsolated { [weak self] in
-                    guard let self, self.enabled, !self.systemActive else { return }
+                    guard let self, self.enabled else { return }
                     self.poll()
                 }
             }
@@ -701,32 +715,42 @@ final class MediaService: ObservableObject {
     /// Stronger click straight from the Force Touch actuator (the public
     /// NSHapticFeedbackManager has no intensity). PRIVATE API
     /// (MultitouchSupport, as used by HapticKey); false → caller falls back.
-    /// ponytail: built-in trackpad only (first AppleMultitouchDevice);
-    /// actuation 6 = strongest preset, try 3–5 if it's too much.
-    private static let actuator: UnsafeMutableRawPointer? = {
+    /// Every Force Touch trackpad clicks (built-in + Magic Trackpad) — we
+    /// can't tell which one the finger is on. Actuation 6 = strongest preset.
+    private static let actuators: [UnsafeMutableRawPointer] = {
         typealias Create = @convention(c) (UInt64) -> Unmanaged<AnyObject>?
         typealias Open = @convention(c) (UnsafeMutableRawPointer) -> Int32
         guard let lib = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_NOW),
               let createSym = dlsym(lib, "MTActuatorCreateFromDeviceID"),
               let openSym = dlsym(lib, "MTActuatorOpen")
-        else { return nil }
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleMultitouchDevice"))
-        guard service != 0 else { return nil }
-        defer { IOObjectRelease(service) }
-        guard let id = (IORegistryEntryCreateCFProperty(service, "Multitouch ID" as CFString, kCFAllocatorDefault, 0)?
-            .takeRetainedValue() as? NSNumber)?.uint64Value,
-              let ref = unsafeBitCast(createSym, to: Create.self)(id)
-        else { return nil }
-        let ptr = ref.toOpaque()  // retained for app lifetime
-        return unsafeBitCast(openSym, to: Open.self)(ptr) == 0 ? ptr : nil
+        else { return [] }
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleMultitouchDevice"), &iterator) == KERN_SUCCESS
+        else { return [] }
+        defer { IOObjectRelease(iterator) }
+        var result: [UnsafeMutableRawPointer] = []
+        while case let service = IOIteratorNext(iterator), service != 0 {
+            defer { IOObjectRelease(service) }
+            func prop(_ key: String) -> Any? {
+                IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+            }
+            guard prop("ActuationSupported") as? Bool == true,
+                  let id = (prop("Multitouch ID") as? NSNumber)?.uint64Value,
+                  let ref = unsafeBitCast(createSym, to: Create.self)(id)
+            else { continue }
+            let ptr = ref.toOpaque()  // retained for app lifetime
+            if unsafeBitCast(openSym, to: Open.self)(ptr) == 0 { result.append(ptr) }
+        }
+        return result
     }()
 
     private static func actuate() -> Bool {
         typealias Actuate = @convention(c) (UnsafeMutableRawPointer, Int32, UInt32, Float, Float) -> Int32
-        guard let actuator,
+        guard !actuators.isEmpty,
               let lib = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_NOW),
               let sym = dlsym(lib, "MTActuatorActuate")
         else { return false }
-        return unsafeBitCast(sym, to: Actuate.self)(actuator, 6, 0, 0, 0) == 0
+        let actuate = unsafeBitCast(sym, to: Actuate.self)
+        return actuators.map { actuate($0, 6, 0, 0, 0) == 0 }.contains(true)
     }
 }
