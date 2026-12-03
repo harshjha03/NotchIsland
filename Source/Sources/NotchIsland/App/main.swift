@@ -63,6 +63,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if defaults.object(forKey: WidgetKey.calls) as? Bool ?? true {
             viewModel.calls.setEnabled(true)
         }
+        if defaults.object(forKey: WidgetKey.headsetGuard) as? Bool ?? true {
+            viewModel.headsetGuard.setEnabled(true)
+        }
     }
 
     /// (Re)create the panel on the current main screen. Called at launch and

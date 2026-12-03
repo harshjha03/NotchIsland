@@ -120,7 +120,9 @@ fail "Invalid function name: '$function_name'"
   || $function_name eq "shuffle"
   || $function_name eq "repeat"
   || $function_name eq "speed"
-  || $function_name eq "test";
+  || $function_name eq "test"
+  || $function_name eq "players"   # NotchIsland addition, src/adapter/players.m
+  || $function_name eq "send-to";  # NotchIsland addition
 
 sub parse_options {
   my ($start_index) = @_;
@@ -261,6 +263,15 @@ elsif ($function_name eq "speed") {
 }
 elsif ($function_name eq "test") {
   $symbol_name = "adapter_test";
+}
+elsif ($function_name eq "send-to") {
+  my $bundle = shift @ARGV;
+  my $id = shift @ARGV;
+  fail "Usage: send-to <bundle-id> <command-id>" unless defined $id;
+  $ENV{"NOTCH_BUNDLE"} = "$bundle";
+  $ENV{"NOTCH_COMMAND"} = "$id";
+  $symbol_name = "adapter_send_to";
+  $function_name = "send_to";
 }
 
 if (defined shift @ARGV) {

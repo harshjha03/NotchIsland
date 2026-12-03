@@ -13,6 +13,7 @@ final class DevicesService: ObservableObject {
         let id: AudioObjectID
         let name: String
         let isBluetooth: Bool
+        let isBuiltIn: Bool
         let isDefault: Bool
     }
 
@@ -48,6 +49,14 @@ final class DevicesService: ObservableObject {
     }
 
     private func setDefault(_ id: AudioObjectID, selector: AudioObjectPropertySelector) {
+        Self.setDefaultDevice(id, selector: selector)
+        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .default)
+        refresh()
+    }
+
+    /// Bare default-device switch (no haptic/refresh) — also used by
+    /// HeadsetGuardService's automatic mic release.
+    static func setDefaultDevice(_ id: AudioObjectID, selector: AudioObjectPropertySelector) {
         var deviceID = id
         var address = AudioObjectPropertyAddress(
             mSelector: selector,
@@ -57,13 +66,11 @@ final class DevicesService: ObservableObject {
         AudioObjectSetPropertyData(
             AudioObjectID(kAudioObjectSystemObject), &address, 0, nil,
             UInt32(MemoryLayout<AudioObjectID>.size), &deviceID)
-        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .default)
-        refresh()
     }
 
     // MARK: CoreAudio
 
-    private static func audioDevices(
+    static func audioDevices(
         scope: AudioObjectPropertyScope,
         defaultSelector: AudioObjectPropertySelector
     ) -> [Output] {
@@ -99,7 +106,9 @@ final class DevicesService: ObservableObject {
             AudioObjectGetPropertyData(id, &transportAddress, 0, nil, &tSize, &transport)
             let bluetooth = transport == kAudioDeviceTransportTypeBluetooth
                 || transport == kAudioDeviceTransportTypeBluetoothLE
-            return Output(id: id, name: name, isBluetooth: bluetooth, isDefault: id == defaultID)
+            return Output(id: id, name: name, isBluetooth: bluetooth,
+                          isBuiltIn: transport == kAudioDeviceTransportTypeBuiltIn,
+                          isDefault: id == defaultID)
         }
     }
 
@@ -113,7 +122,7 @@ final class DevicesService: ObservableObject {
         return AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size) == noErr && size > 0
     }
 
-    private static func name(of id: AudioObjectID) -> String? {
+    static func name(of id: AudioObjectID) -> String? {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioObjectPropertyName,
             mScope: kAudioObjectPropertyScopeGlobal,
