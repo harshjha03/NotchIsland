@@ -23,7 +23,7 @@ swift build -c release
 ADAPTER=Vendor/mediaremote-adapter
 FRAMEWORK="$ADAPTER/build/MediaRemoteAdapter.framework"
 # Rebuild when missing or when any adapter source is newer than it.
-if [ ! -e "$FRAMEWORK/MediaRemoteAdapter" ] || [ -n "$(find "$ADAPTER/src" -newer "$FRAMEWORK/MediaRemoteAdapter" -name '*.m')" ]; then
+if [ ! -e "$FRAMEWORK/MediaRemoteAdapter" ] || [ -n "$(find "$ADAPTER/src" "$ADAPTER/include" -newer "$FRAMEWORK/MediaRemoteAdapter" \( -name '*.m' -o -name '*.h' \))" ]; then
   mkdir -p "$FRAMEWORK"
   clang -dynamiclib -fobjc-arc -O2 -arch arm64 \
     -I "$ADAPTER/include" -I "$ADAPTER/src" \

@@ -8,6 +8,10 @@
 //   send-to <bundle> <cmd>  -> MRMediaRemoteSendCommandToPlayer
 //                              (env NOTCH_POSITION = seconds for cmd 24)
 //
+// Clients are named by their PARENT app when they have one (browser media
+// helpers), matching the stream's `parentApplicationBundleIdentifier`, so
+// the Swift side dedupes and targets one id per app.
+//
 // Signatures reverse-engineered on macOS 27 (disassembly): PathCreate takes
 // (origin, client, player); InfoForPlayer / SendCommandToPlayer as typed
 // below. PRIVATE API — re-verify with `players` after OS updates.
@@ -29,7 +33,8 @@ static void *mr(const char *name) {
     return handle ? dlsym(handle, name) : NULL;
 }
 
-/// Calls `body` with (bundleID, playerPath) for every client, then waits.
+/// Calls `body` with (bundleID, playerPath) for every client, then waits
+/// (max 3 s; a hung client's late reply is dropped by the callers).
 static void eachClient(void (^body)(NSString *, id, dispatch_group_t)) {
     GetClientsFn getClients = mr("MRMediaRemoteGetNowPlayingClients");
     ClientBundleFn bundle = mr("MRNowPlayingClientGetBundleIdentifier");
@@ -42,6 +47,10 @@ static void eachClient(void (^body)(NSString *, id, dispatch_group_t)) {
     getClients(q, ^(CFArrayRef clients) {
         for (id client in (__bridge NSArray *)clients) {
             NSString *bid = (__bridge NSString *)bundle(client);
+            if ([client respondsToSelector:@selector(parentApplicationBundleIdentifier)]) {
+                NSString *parent = [client performSelector:@selector(parentApplicationBundleIdentifier)];
+                if ([parent isKindOfClass:NSString.class] && parent.length) bid = parent;
+            }
             id path = (__bridge_transfer id)pathCreate(origin(), client, nil);
             if (bid && path) body(bid, path, group);
         }
@@ -70,15 +79,16 @@ void adapter_players(void) {
                     } mutableCopy];
                     NSDate *stamp = d[@"kMRMediaRemoteNowPlayingInfoTimestamp"];
                     if ([stamp isKindOfClass:NSDate.class]) e[@"timestamp"] = @(stamp.timeIntervalSince1970);
-                    NSData *art = d[@"kMRMediaRemoteNowPlayingInfoArtworkData"];
-                    if ([art isKindOfClass:NSData.class]) e[@"artworkData"] = [art base64EncodedStringWithOptions:0];
                     @synchronized (out) { [out addObject:e]; }
                 }
                 dispatch_group_leave(group);
             });
         });
     }
-    NSData *json = [NSJSONSerialization dataWithJSONObject:out options:0 error:nil];
+    // Snapshot under the lock: after a timeout, late callbacks may still add.
+    NSArray *snapshot;
+    @synchronized (out) { snapshot = [out copy]; }
+    NSData *json = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:nil];
     fwrite(json.bytes, 1, json.length, stdout);
     fputc('\n', stdout);
     fflush(stdout);
@@ -93,16 +103,12 @@ void adapter_send_to(void) {
     NSDictionary *options = nil;
     CFStringRef *posKey = mr("kMRMediaRemoteOptionPlaybackPosition");
     if (position && posKey) options = @{(__bridge NSString *)*posKey: @(position.doubleValue)};
-    __block BOOL matched = NO;
+    // No match → do nothing. Never fall back to the system now-playing app:
+    // that's how a tap meant for one player toggled another.
     eachClient(^(NSString *bid, id path, dispatch_group_t group) {
         if (![bid isEqualToString:target]) return;
-        matched = YES;
         dispatch_group_enter(group);
         send(command, (__bridge CFDictionaryRef)options, path, 0, dispatch_get_global_queue(0, 0),
              ^(uint32_t err, CFArrayRef status) { dispatch_group_leave(group); });
     });
-    // Client bundle didn't match (e.g. a browser reporting a helper id):
-    // fall back to the system now-playing app, like `send`.
-    Boolean (*sendCommand)(uint32_t, CFDictionaryRef) = mr("MRMediaRemoteSendCommand");
-    if (!matched && sendCommand) sendCommand(command, (__bridge CFDictionaryRef)options);
 }
